@@ -1,0 +1,216 @@
+# Blocks: chat-driven architecture diagrams
+
+Describe a system and what already exists. Two agents sketch the architecture as a diagram, then you refine it
+(simpler, more scalable, cheaper) one revision at a time.
+
+```
+┌ Chat ──────────────┐┌ Canvas ─────────────────────────┐┌ Refine ───────────┐
+│ your message       ││ hand-drawn Mermaid diagram       ││ Simplify / Scale  │
+│ ┌ reply ─────────┐ ││ green = added, amber = changed,  ││ Cheaper / Risks   │
+│ │ mini diagram   │ ││ gray 🔒 = locked                 ││ simple│bal│scale  │
+│ │ • ≤5 bullets   │ ││ click a box → "about X" in chat  ││ Constraints + Add │
+│ │ ⚖ trade-offs   │ ││ step note stays until cleared    ││ Flows ▶ 🗑 steps  │
+│ └────────────────┘ │└──────────────────────────────────┘└───────────────────┘
+```
+
+Stack: .NET 10 Blazor Server · Microsoft.Extensions.AI · Azure AI Foundry (OpenAI v1 endpoint) · Mermaid.js. No Node.
+
+## Core idea
+
+**The LLM never draws.** It edits a JSON **architecture model**. C# code turns that model into diagrams, diffs and checks.
+
+```
+            LLM decides WHAT                     code decides HOW it looks / if it's valid
+  ┌──────────────────────────────┐        ┌────────────────────────────────────────────┐
+  │ Architect → patch operations │ ─────► │ PatchApplier → Validator → Revision → Mermaid │
+  │ Explainer → focus ids+bullets│ ─────► │ MermaidRenderer (mini diagram, highlights)    │
+  └──────────────────────────────┘        └────────────────────────────────────────────┘
+```
+
+## Orchestration (one chat turn)
+
+```
+ user message (+ selected component)
+        │
+        ▼
+ ┌──────────────────────────┐
+ │ Router (gpt-5.4-mini) ~1s│── question ────────────┐
+ └──┬──────┬────────────────┘                        │
+    │      ├── advise ─► Advisor (gpt-5) ─► options[2-3] + ★ recommendation
+    │      │             (no patches; "Use this" goes straight to the Architect)
+    │      └── flow ───► Flow agent (mini) ─► steps from→to ─► C# maps to links ─► revision
+    │                    (also the 🎞 build flow button on any Explainer answer)
+           │ change                                  │
+           ▼                                         │
+ ┌──────────────────────┐   model JSON, constraints, last 8 messages
+ │ Architect  (gpt-5)   │◄──────────────────────────────────────────┐
+ └─────────┬────────────┘                        │                  │
+           │ { intent, patches[], tradeoffs[], suggestedConstraints[] }
+           ▼                                     │                  │
+   no patches? ─────────yes──────────────────────┤                  │
+           │ patches                             │                  │
+           ▼                                     │                  │
+ ┌──────────────────────┐                        │                  │
+ │ PatchApplier (C#)    │ apply to a COPY        │                  │
+ └─────────┬────────────┘                        │                  │
+           ▼                                     │                  │
+ ┌──────────────────────┐   errors? ─────────────┼── retry (≤2) ────┘
+ │ Validator (C#)       │   send errors back     │
+ └─────────┬────────────┘                        │
+           │ ok                                  │
+           ▼                                     │
+ ┌──────────────────────┐                        │
+ │ New Revision rN      │ diff computed in C#    │
+ └─────────┬────────────┘                        │
+           ▼                                     ▼
+ ┌─────────────────────────────────────────────────────┐
+ │ Explainer (gpt-5.4-mini)                            │
+ │ → { focus[], bullets[≤5], flowId?, detail? }        │
+ └─────────┬───────────────────────────────────────────┘
+           ▼
+ MermaidRenderer: mini diagram of focus/flow → chat reply
+ Canvas: change → diff colors · question → focus highlight
+```
+
+| Step | Who | Why |
+|---|---|---|
+| Route | **Router** (`gpt-5.4-mini`, ~1s) | Questions ("why is X here?") skip the Architect, so clarifications answer in seconds instead of ~20–60s. |
+| Advise | **Advisor** (`gpt-5`) | "Redis or Cosmos for X?" → 2–3 options with pros, cons, fit with constraints, one recommendation. Changes nothing; each option carries a ready request for the Architect. |
+| Propose change | **Architect** (`gpt-5`, reasoning) | Design decisions and trade-offs need the stronger model. Returns *patches*, not a full model, so diagrams stay stable between turns. |
+| Apply patches | `PatchApplier` (code) | Deterministic. Works on a copy; the current revision is never mutated. |
+| Check | `Validator` (code) | Integrity (ids, links, flows) and constraints (locked components, must-use, must-not). Errors go back to the Architect, at most 2 retries. |
+| Save | `ProjectStore` (code) | New revision with parent link + diff → revision history, branching from any revision. |
+| Explain | **Explainer** (`gpt-5.4-mini`, fast) | Short annotation only. It picks *which components to show*; code draws them. |
+| Flow | **Flow agent** (`gpt-5.4-mini`) | Turns an Explainer answer into ordered from→to steps with notes. Code reuses an existing link (same or reverse direction) and draws a new one only when two components have none. Saved as a revision. |
+
+### Why five agents
+
+- **Router**: tiny classifier: question, advise, flow or change. Keeps the slow model off the clarification path.
+- **Architect**: slow, careful, writes structure. Never talks prose to the user.
+- **Explainer**: fast, brief, visual. Also answers clarifying questions ("why is X here?") without changing anything.
+- **Advisor**: same model as the Architect, different job: compare choices honestly. No patch ability, so asking for options can never change the diagram.
+- **Flow agent**: the Architect no longer writes flows (they were thin). The Explainer explains well, so the flow is built *from* its answer.
+- If the Router guesses "change" but the Architect returns no patches, the turn falls back to Explainer-only.
+
+Typical timings seen: Router ~1s · Architect 20–70s (first design is the longest) · Explainer ~1s.
+The server log prints each step's duration.
+
+## Flows
+
+```
+Explainer answer ── 🎞 build flow ──► Flow agent ──► revision "Flow: <name>"
+                                                        │
+Sidebar  FLOWS                                          ▼
+  ▾ Cross-instance message   ⚠ stale   ▶  🗑
+     1. Sender → App Service       note…     ← click a step: it stays highlighted
+     2. App Service → Cosmos DB    note…        with its note, until Clear highlight
+```
+
+- ▶ plays 2.5 s per step; the step list stays open, so you can read it afterwards.
+- 🗑 deletes as a new revision ("Removed flow: X"); the previous revision still has it.
+- ⚠ stale: a later change removed a link the flow used or pointed it elsewhere. Rebuild it from a new explanation, or delete it.
+- The Architect never writes flows (any `setFlow` it sends is dropped).
+
+## Constraints
+
+| Kind | Example | Enforced by |
+|---|---|---|
+| `existing` | "Oracle 19c stays on-prem" → 🔒 component | Code: a locked component can't be removed, merged or have its tech changed |
+| `must-use` / `must-not` | "No Kubernetes" (match tech: `Kubernetes`) | Code: substring match on component tech/name |
+| `nfr` | "≤ 500 orders/min" | Architect prompt only |
+| *pending* | Suggested by the Architect from your words | Not enforced until you click ✓ |
+
+An `existing` constraint without a component: the Architect adds one and binds it with `constraintId`. Only that
+binding locks a component; the LLM can't lock things on its own.
+
+## Model (source of truth)
+
+```
+ArchitectureModel
+├─ components[]  id (kebab-case), name, type, tech, boundary
+├─ connections[] id, from, to, kind (sync|async|stream), protocol, label
+├─ boundaries[]  id, name, kind (container|network|region|trust-zone|team), parent
+├─ flows[]       id, name, stale, steps[{conn, note, reverse}]   ← Flows panel
+└─ complexity    simple | balanced | scalable
+```
+
+Patch ops: `addComponent`, `updateComponent`, `removeComponent`, `mergeComponents`, `connect`, `disconnect`,
+`updateConnection`, `addBoundary`, `removeBoundary`, `moveToBoundary`, `setFlow`, `removeFlow`, `setComplexity`.
+
+## Code map
+
+| File | What |
+|---|---|
+| `Model/Architecture.cs` | Schema types, agent contracts, revisions |
+| `Model/PatchApplier.cs` | Patch ops + diff |
+| `Model/Validator.cs` | Integrity + constraint checks |
+| `Model/MermaidRenderer.cs` | Model → Mermaid (canvas, mini diagrams, flow steps, highlights) |
+| `Agents/Agents.cs` | Foundry clients per role, shared context, Router, Architect, Advisor, Flow and Explainer prompts |
+| `Agents/Orchestrator.cs` | The turn loop above + `ProjectStore` (one JSON file per project) |
+| `Components/Pages/Home.razor` | Chat / canvas / refine UI |
+| `wwwroot/js/diagram.js` | The only JS: render Mermaid, report node clicks |
+
+## Setup
+
+`appsettings.json`:
+
+```json
+"Foundry": {
+  "Endpoint": "https://<resource>.openai.azure.com/openai/v1/",
+  "Deployments": { "Architect": "gpt-5", "Advisor": "gpt-5", "Explainer": "gpt-5.4-mini", "Router": "gpt-5.4-mini", "Flow": "gpt-5.4-mini" }
+}
+```
+
+API key as an environment variable. Without one, the app uses your Azure login (`az login`) and needs the
+*Cognitive Services OpenAI User* role.
+
+```powershell
+[Environment]::SetEnvironmentVariable("Foundry__ApiKey", "<key>", "User")
+dotnet run --launch-profile http
+```
+
+Open http://localhost:5029. Use **📁 → Load sample** to try the canvas without calling a model.
+
+## Existing blocks (catalog)
+
+**🧱 Existing** (top of the sidebar) opens a side drawer: a table of common building blocks grouped by
+Edge & gateway, Identity & security, Data, Messaging, Compute, External; **+ Add** or **Lock** per row. It's defined in `Model/Catalog.cs`.
+
+```
+click row  ─► already on the diagram? (same id, or name/tech mentions it: "App Gateway (WAF)" = WAF)
+                 yes ─► lock that component
+                 no  ─► add it in code (revision "Existing: X", no model call) and lock it
+```
+
+Lock blocks **before** describing the system: the Architect then designs around them and connects them instead of
+inventing its own. Anything not in the catalog: add an *existing* constraint and leave the component on
+**(agent adds it)**. The Architect adds it on the next change and binds the lock.
+
+## Storage
+
+Each project is one readable JSON file: `App_Data/projects/{yyyyMMdd-HHmmss}.json`, holding the chat, every revision
+(model + patches + diff + trade-offs) and the constraints. It is saved after every turn. Nothing is deleted:
+**📁** (top of the sidebar) opens the Projects drawer: each row shows the name and a short description.
+**Open ↗** switches (the drawer stays open), **✎** edits name and description (**✨ AI rewrite** asks the mini model, ~$0.001),
+**ⓘ** shows id, calls, tokens and cost, **🗑** moves the file to `App_Data/projects/deleted/` (not erased; move it back to restore).
+The description is written automatically after the first design. **+ New** starts another file. **⤓ JSON** downloads the current
+diagram model only (`/projects/{id}/model.json`).
+
+## Cost
+
+```
+agent ──► MeteredChatClient ──► Foundry
+                │ response.Usage (tokens)
+                ▼
+          ApiCall {agent, in, cached, out, reasoning, s, $}
+                │ Meter.Calls → the reply being built
+                ▼
+          ChatEntry.Calls  ──saved──►  App_Data/projects/{id}.json
+```
+
+- Every Foundry call (Router, each Architect attempt, Explainer and its retry) is recorded on the reply it belongs to.
+- **💲** under a reply opens a per-call table. The sidebar shows the project total, summed from the saved replies.
+- Cost = (uncached input × Input + cached input × CachedInput + output × Output) / 1M. Output includes gpt-5's reasoning tokens.
+- Prices (USD per 1M tokens) are in `appsettings.json` → `Foundry:Prices:{deployment}`. They are list-price **estimates**;
+  check your Azure pricing page or invoice for your region and deployment type. A deployment with no price shows $0.
+- The server log prints `Turn cost $… ; project total $…` after each turn.

@@ -1,0 +1,515 @@
+﻿@page "/"
+@rendermode InteractiveServer
+@using Blocks.Agents
+@using Blocks.Model
+@inject ProjectStore Store
+@inject Orchestrator Orchestrator
+@inject IJSRuntime JS
+
+<PageTitle>Blocks</PageTitle>
+
+<div class="app">
+    @* ---------------- Chat ---------------- *@
+    <section class="chat">
+        <header>Chat</header>
+        <div class="messages" @ref="messagesEl">
+            @if (P.Messages.Count == 0)
+            {
+                <p class="muted">Describe your system and what already exists, e.g. “e-commerce app, frontend and backend in containers, existing Oracle DB on-prem”.</p>
+            }
+            @foreach (var m in P.Messages.Where(HasContent))
+            {
+                <div class="msg @m.Role">
+                    @if (m.About != null) { <span class="chip">about @Name(m.About)</span> }
+                    @if (!string.IsNullOrEmpty(m.Text)) { <div>@m.Text</div> }
+                    @if (m.Diagram != null) { <MermaidView Text="@m.Diagram" Class="mini" /> }
+                    @if (m.Bullets.Count > 0) { <ul>@foreach (var b in m.Bullets) { <li>@b</li> }</ul> }
+                    @if (m.Options.Count > 0)
+                    {
+                        <div class="options">
+                            @foreach (var o in m.Options)
+                            {
+                                <div class="option">
+                                    <strong>@o.Name</strong>
+                                    @foreach (var x in o.Pros) { <div class="pro">+ @x</div> }
+                                    @foreach (var x in o.Cons) { <div class="con">− @x</div> }
+                                    @if (o.Fit != null) { <div class="muted small">fit: @o.Fit</div> }
+                                    <button disabled="@busy" title="Sends: @o.Request" @onclick="@(() => Send(o.Request, "change"))">Use this</button>
+                                </div>
+                            }
+                        </div>
+                        @if (m.Recommendation != null) { <div class="recommend">★ @m.Recommendation</div> }
+                    }
+                    @foreach (var t in m.Tradeoffs) { <div class="tradeoff">⚖ @t</div> }
+                    @foreach (var e in m.Errors) { <div class="warn">⚠ @e</div> }
+                    @if (m.Detail != null) { <details><summary>detail</summary>@m.Detail</details> }
+                    @if (m.Calls.Count > 0)
+                    {
+                        <details class="cost">
+                            <summary>💲 @Usd(m.Cost) · @m.Calls.Count call(s) · @m.Calls.Sum(c => c.InputTokens + c.OutputTokens).ToString("N0") tokens</summary>
+                            <table>
+                                <tr><th>agent</th><th>in</th><th>out</th><th>s</th><th>$</th></tr>
+                                @foreach (var c in m.Calls)
+                                {
+                                    <tr title="@c.Deployment · cached @c.CachedInputTokens · reasoning @c.ReasoningTokens">
+                                        <td>@c.Agent</td><td>@c.InputTokens.ToString("N0")</td><td>@c.OutputTokens.ToString("N0")</td>
+                                        <td>@c.Seconds</td><td>@Usd(c.Cost)</td>
+                                    </tr>
+                                }
+                            </table>
+                        </details>
+                    }
+                    @if (m.Role == "assistant" && (m.RevisionId != null || m.Focus.Count > 0 || IsExplanation(m)))
+                    {
+                        var flow = P.Model.Flows.FirstOrDefault(f => f.Id == m.FlowId);
+                        <div class="msg-actions">
+                            @if (m.RevisionId != null) { <button class="link" @onclick="() => View(m.RevisionId)">view @m.RevisionId</button> }
+                            @if (m.Focus.Count > 0) { <button class="link" @onclick="() => focus = m.Focus">highlight on canvas</button> }
+                            @if (flow != null) { <button class="link" disabled="@playing" @onclick="() => PlayFlow(flow)">▶ play</button> }
+                            @if (IsExplanation(m))
+                            {
+                                <button class="link" disabled="@busy" title="Flow agent (mini) turns this answer into numbered steps on the diagram"
+                                        @onclick="() => BuildFlow(m)">🎞 build flow</button>
+                            }
+                        </div>
+                    }
+                </div>
+            }
+            @if (busy) { <div class="msg assistant muted">⏳ @status</div> }
+        </div>
+        <div class="composer">
+            @if (selected != null)
+            {
+                <span class="chip">about @Name(selected) <button class="link" @onclick="() => selected = null">✕</button></span>
+            }
+            <textarea @bind="input" @bind:event="oninput" @onkeydown="OnKey" rows="3"
+                      placeholder="Describe, refine or ask… (Ctrl+Enter to send)"></textarea>
+            <button disabled="@busy" @onclick="() => Send(input)">Send</button>
+        </div>
+    </section>
+
+    @* ---------------- Canvas ---------------- *@
+    <section class="canvas" style="--zoom:@zoom.ToString(System.Globalization.CultureInfo.InvariantCulture)">
+        <header>
+            <span class="zoom">
+                <button title="zoom out" @onclick="() => zoom = Math.Max(0.5, zoom - 0.25)">−</button>
+                <button title="fit" @onclick="() => zoom = 1">@((int)(zoom * 100))%</button>
+                <button title="zoom in" @onclick="() => zoom = Math.Min(4, zoom + 0.25)">+</button>
+            </span>
+            <strong>@P.Title</strong>
+            <span class="muted">@(P.CurrentRevisionId ?? "no revision") · @P.Model.Complexity</span>
+            <span class="spacer"></span>
+            @if (focus != null || activeLink != null) { <button disabled="@playing" @onclick="ClearHighlight">Clear highlight</button> }
+        </header>
+        @if (CanvasText == null)
+        {
+            <p class="muted placeholder">The diagram appears here. Start in the chat, lock what already exists with 🧱, or try 📁 → Load sample.</p>
+        }
+        <MermaidView Text="@CanvasText" Class="main" OnNodeClick="OnNodeClick" />
+        @if (playNote != null) { <div class="step-note">@playNote</div> }
+        <footer class="legend muted">
+            <span class="sw added"></span>added <span class="sw changed"></span>changed <span class="sw locked"></span>locked
+            · click a component to ask about it
+        </footer>
+    </section>
+
+    @* ---------------- Refine sidebar ---------------- *@
+    <aside class="side">
+        <div class="menu">
+            <button title="Projects: open, new, sample, export, cost" @onclick='() => Toggle("projects")'>📁 <span class="ellipsis">@P.Title</span> ▾</button>
+            <button title="Lock blocks that already exist" @onclick='() => Toggle("blocks")'>🧱 Existing</button>
+        </div>
+
+        <h4>Refine <span class="muted small">(hover: prompt sent)</span></h4>
+        <div class="actions">
+            @foreach (var (label, prompt) in QuickActions)
+            {
+                <button disabled="@busy" title="@prompt" @onclick="() => Send(prompt)">@label</button>
+            }
+        </div>
+        <div class="dial">
+            @foreach (var level in Vocab.Complexity)
+            {
+                <button class="@(P.Model.Complexity == level ? "on" : "")" disabled="@busy" title="@ComplexityPrompt(level)"
+                        @onclick="() => Send(ComplexityPrompt(level))">@level</button>
+            }
+        </div>
+
+        <h4>Flows</h4>
+        @if (P.Model.Flows.Count == 0) { <p class="muted small">Ask how something works, then 🎞 build flow on the answer.</p> }
+        @foreach (var f in P.Model.Flows)
+        {
+            var open = openFlow == f.Id;
+            <div class="flow @(open ? "open" : "")">
+                <div class="flow-head">
+                    <button class="link" title="Show the steps" @onclick="() => openFlow = open ? null : f.Id">@(open ? "▾" : "▸") @f.Name</button>
+                    @if (f.Stale) { <span class="warn small" title="A later change removed some of its links. Rebuild it from a new explanation, or delete it.">⚠ stale</span> }
+                    <span class="spacer"></span>
+                    <button class="link" title="Play" disabled="@playing" @onclick="() => PlayFlow(f)">▶</button>
+                    <button class="link" title="Delete (as a new revision; earlier revisions keep it)" disabled="@(busy || playing)"
+                            @onclick="() => Store.RemoveFlow(f.Id!)">🗑</button>
+                </div>
+                @if (open)
+                {
+                    <ol class="steps">
+                        @for (var i = 0; i < f.Steps.Count; i++)
+                        {
+                            var n = i;
+                            <li class="@(playFlow == f && playStep == n ? "on" : "")" title="Show this step on the canvas" @onclick="() => ShowStep(f, n)">
+                                <strong>@StepTitle(f.Steps[n])</strong>
+                                <div class="small">@f.Steps[n].Note</div>
+                            </li>
+                        }
+                    </ol>
+                }
+            </div>
+        }
+
+        <h4>Constraints</h4>
+        @foreach (var c in P.Constraints)
+        {
+            <div class="constraint @c.Status">
+                <span class="kind">@c.Kind</span> @c.Text
+                @if (c.ComponentId != null) { <span class="muted"> 🔒 @Name(c.ComponentId)</span> }
+                @if (c.MatchTech != null) { <span class="muted"> ~@c.MatchTech</span> }
+                <span class="spacer"></span>
+                @if (c.Status == "pending") { <button class="link" title="accept" @onclick="() => Store.AcceptConstraint(c.Id)">✓</button> }
+                <button class="link" title="remove" @onclick="() => Store.RemoveConstraint(c.Id)">✕</button>
+            </div>
+        }
+        <div class="add-constraint">
+            <select @bind="newKind">@foreach (var k in Vocab.ConstraintKinds) { <option>@k</option> }</select>
+            <input @bind="newText" placeholder="e.g. Oracle 19c stays on-prem" />
+            @if (newKind == "existing")
+            {
+                <select @bind="newComponent" title="Which component already exists?">
+                    <option value="">(agent adds it)</option>
+                    @if (P.Model.Components.Count > 0)
+                    {
+                        <optgroup label="On the diagram">
+                            @foreach (var c in P.Model.Components) { <option value="@c.Id">@c.Name</option> }
+                        </optgroup>
+                    }
+                </select>
+            }
+            @if (newKind is "must-use" or "must-not") { <input @bind="newMatch" placeholder="tech to match, e.g. Kubernetes" /> }
+            <button @onclick="AddConstraint">Add</button>
+        </div>
+
+        <h4>Revisions</h4>
+        @foreach (var r in Enumerable.Reverse(P.Revisions))
+        {
+            <div class="revision @(r.Id == P.CurrentRevisionId ? "current" : "")" @onclick="() => View(r.Id)">
+                <strong>@r.Id</strong> <span class="muted">@r.Trigger</span>
+                <div class="muted small">+@r.Diff.Added.Count ~@r.Diff.Changed.Count −@r.Diff.Removed.Count</div>
+            </div>
+        }
+    </aside>
+</div>
+
+@* ---------------- Off-canvas drawer: Projects / Existing blocks ---------------- *@
+@if (drawer != null)
+{
+    <div class="drawer-backdrop" @onclick="() => drawer = null"></div>
+    <aside class="drawer">
+        <header>
+            <strong>@(drawer == "projects" ? "📁 Projects" : "🧱 Existing blocks")</strong>
+            <span class="spacer"></span>
+            <button class="link" @onclick="() => drawer = null">✕</button>
+        </header>
+        @if (drawer == "projects")
+        {
+            <div class="footer-actions">
+                <button disabled="@busy" @onclick="NewProject">+ New</button>
+                <button disabled="@busy" @onclick="LoadSample">Load sample</button>
+                @if (P.Revisions.Count > 0) { <a class="button" href="projects/@P.Id/model.json" download>⤓ JSON</a> }
+            </div>
+            @foreach (var info in Store.List())
+            {
+                var open = info.Id == P.Id;
+                <div class="project @(open ? "current" : "")">
+                    @if (editing == info.Id)
+                    {
+                        <input @bind="editName" placeholder="@info.Title" />
+                        <textarea @bind="editDesc" rows="3" placeholder="Short description"></textarea>
+                        <div class="footer-actions">
+                            <button @onclick="() => SaveEdit(info.Id)">Save</button>
+                            <button @onclick="() => editing = null">Cancel</button>
+                            <button disabled="@(busy || describing)" title="Let the Explainer (mini model) rewrite it from the current diagram, ~$0.001"
+                                    @onclick="() => Describe(info.Id)">@(describing ? "writing…" : "✨ AI rewrite")</button>
+                        </div>
+                    }
+                    else
+                    {
+                        <div class="project-head">
+                            <strong>@info.Title</strong>
+                            <span class="spacer"></span>
+                            <span class="icon" title="@($"id {info.Id}\nupdated {info.Updated:MMM d HH:mm}\n{info.Calls} calls · {info.Tokens:N0} tokens\n{Usd(info.Cost)} (estimate)\nApp_Data/projects/{info.Id}.json")">ⓘ</span>
+                            <button class="link" title="Edit name and description" @onclick="() => StartEdit(info)">✎</button>
+                            <button class="link" title="Delete project" disabled="@(busy && open)" @onclick="() => confirmDelete = info.Id">🗑</button>
+                            @if (open) { <span class="muted small">open</span> }
+                            else { <button class="link" disabled="@busy" title="Open this project" @onclick="() => OpenProject(info.Id)">Open ↗</button> }
+                        </div>
+                        <div class="muted small">@(info.Description ?? "No description yet: it's written after the first design, or use ✎ → ✨.")</div>
+                        @if (confirmDelete == info.Id)
+                        {
+                            <div class="warn small">
+                                Delete “@info.Title”? It moves to App_Data/projects/deleted.
+                                <button @onclick="() => DeleteProject(info.Id)">Delete</button>
+                                <button @onclick="() => confirmDelete = null">Keep</button>
+                            </div>
+                        }
+                    }
+                </div>
+            }
+        }
+        else
+        {
+            <p class="muted small">Add puts the block on the diagram, locked 🔒; if the diagram already has it, Lock locks that one.
+                Not listed? Add an <em>existing</em> constraint with “(agent adds it)”.</p>
+            <table class="blocks">
+                @foreach (var g in Catalog.Groups)
+                {
+                    <tr class="group"><th colspan="3">@g</th></tr>
+                    @foreach (var i in Catalog.Items.Where(i => i.Group == g))
+                    {
+                        var present = Catalog.Match(P.Model, i);
+                        var locked = present != null && P.LockedIds().Contains(present.Id!);
+                        <tr class="@(locked ? "locked" : "")">
+                            <td>@i.Name</td>
+                            <td class="muted small">@i.Tech</td>
+                            <td>
+                                @if (locked) { <span class="small" title="@present!.Name">🔒</span> }
+                                else
+                                {
+                                    <button class="link" disabled="@busy" title="@(present != null ? $"Lock {present.Name}" : $"Add {i.Name}, locked")"
+                                            @onclick="() => PickCatalog(i)">@(present != null ? "Lock" : "+ Add")</button>
+                                }
+                            </td>
+                        </tr>
+                    }
+                }
+            </table>
+        }
+    </aside>
+}
+
+@code {
+    static string Usd(decimal v) => v == 0 ? "$0" : v < 0.01m ? $"${v:0.0000}" : $"${v:0.000}";
+
+    static readonly (string Label, string Prompt)[] QuickActions =
+    [
+        ("Simplify", "Simplify the architecture: remove the least necessary moving parts. State what we lose."),
+        ("Scale up", "Make the architecture more scalable and resilient. State the extra cost and complexity."),
+        ("Cheaper", "Reduce running cost with the fewest changes. State the trade-offs."),
+        ("Review risks", "Without changing anything, what are the main risks or single points of failure?"),
+    ];
+
+    Project P => Store.Project;
+    string input = "", status = "";
+    double zoom = 1;
+    bool busy, playing;
+    string? selected, openFlow, activeLink, playNote;
+    int? playStep;
+    List<string>? focus;
+    Flow? playFlow;
+    string newKind = "existing", newText = "", newMatch = "", newComponent = "";
+    ElementReference messagesEl;
+    int lastMessageCount;
+
+    string? CanvasText => MermaidRenderer.Render(P.Model, new RenderOptions
+    {
+        Locked = P.LockedIds(),
+        Diff = focus == null && activeLink == null ? P.Current?.Diff : null,
+        Focus = focus?.ToHashSet(),
+        Flow = playFlow,
+        ActiveLink = activeLink,
+        Selected = selected,
+    });
+
+    static bool HasContent(ChatEntry m) =>
+        m.Role == "user" || m.Text != "" || m.Bullets.Count > 0 || m.Errors.Count > 0 || m.Diagram != null || m.Options.Count > 0;
+
+    string Name(string id) => P.Model.Components.FirstOrDefault(c => c.Id == id)?.Name ?? id;
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        var count = P.Messages.Count + (busy ? 1 : 0);
+        if (count != lastMessageCount) { lastMessageCount = count; await JS.InvokeVoidAsync("blocks.scrollBottom", messagesEl); }
+    }
+
+    async Task OnKey(KeyboardEventArgs e)
+    {
+        if (e.Key == "Enter" && e.CtrlKey) await Send(input);
+    }
+
+    async Task Send(string text, string? intent = null, string? source = null)
+    {
+        text = text.Trim();
+        if (text.Length == 0 || busy) return;
+        input = "";
+        busy = true;
+        var about = selected;
+        status = "Starting…";
+        // adds the user message before its first await; progress updates the status line
+        var turn = Orchestrator.SendAsync(text, about, s => _ = InvokeAsync(() => { status = s; StateHasChanged(); }), intent, source);
+        StateHasChanged();
+        var reply = await turn;
+        busy = false;
+        selected = null;
+        focus = reply.RevisionId == null && reply.Focus.Count > 0 ? reply.Focus : null;  // questions: highlight; changes: show diff
+        if (reply.FlowId != null) openFlow = reply.FlowId;
+    }
+
+    void OnNodeClick(string? nodeId)
+    {
+        selected = P.Model.Components.FirstOrDefault(c => MermaidRenderer.NodeId(c.Id!) == nodeId)?.Id;
+        focus = null;
+    }
+
+    void View(string revisionId)
+    {
+        Store.View(revisionId);
+        focus = null;
+        selected = null;
+    }
+
+    static bool IsExplanation(ChatEntry m) =>
+        m.Role == "assistant" && m.Bullets.Count > 0 && m.RevisionId == null && m.Options.Count == 0 && m.FlowId == null;
+
+    Task BuildFlow(ChatEntry m) =>
+        Send("Build a flow from this answer: " + Orchestrator.ExplanationTitle(P, P.Messages.IndexOf(m)), "flow",
+             Orchestrator.Explanation(P, P.Messages.IndexOf(m)));
+
+    string StepTitle(FlowStep s)
+    {
+        var c = P.Model.Connections.FirstOrDefault(c => c.Id == s.Conn);
+        if (c == null) return "?";
+        var (from, to) = s.Reverse ? (c.To!, c.From!) : (c.From!, c.To!);
+        return $"{Name(from)} → {Name(to)}";
+    }
+
+    /// Highlight one step and keep it (and the open steps list) until Clear highlight.
+    void ShowStep(Flow flow, int i)
+    {
+        var conn = P.Model.Connections.FirstOrDefault(c => c.Id == flow.Steps[i].Conn);
+        if (conn == null) return;
+        playFlow = flow;
+        playStep = i;
+        activeLink = conn.Id;
+        focus = [conn.From!, conn.To!];
+        playNote = $"{i + 1}/{flow.Steps.Count}. {StepTitle(flow.Steps[i])}" + (flow.Steps[i].Note is { Length: > 0 } n ? $": {n}" : "");
+    }
+
+    async Task PlayFlow(Flow flow)
+    {
+        playing = true;
+        openFlow = flow.Id;   // the steps stay readable in the sidebar after the animation
+        for (var i = 0; i < flow.Steps.Count; i++)
+        {
+            ShowStep(flow, i);
+            StateHasChanged();
+            await Task.Delay(2500);
+        }
+        ClearHighlight();
+        playing = false;
+    }
+
+    void ClearHighlight()
+    {
+        activeLink = playNote = null;
+        focus = null;
+        playFlow = null;
+        playStep = null;
+    }
+
+    void AddConstraint()
+    {
+        if (string.IsNullOrWhiteSpace(newText)) return;
+        Store.AddConstraint(new Constraint
+        {
+            Kind = newKind,
+            Text = newText.Trim(),
+            ComponentId = newKind == "existing" && newComponent != "" ? newComponent : null,
+            MatchTech = newKind is "must-use" or "must-not" && newMatch != "" ? newMatch.Trim() : null,
+        });
+        newText = newMatch = newComponent = "";
+    }
+
+    string? drawer;   // "projects" | "blocks" | null
+    void Toggle(string which) => drawer = drawer == which ? null : which;
+
+    static string ComplexityPrompt(string level) => $"Rework the architecture to complexity level '{level}'. Keep constraints.";
+
+    /// Catalog tile: add (or just lock) that block as an existing system. No model call.
+    void PickCatalog(Catalog.Item item)
+    {
+        Store.AddExisting(new Constraint { Kind = "existing", Text = $"{item.Name} already exists" }, item);
+        focus = null;
+    }
+
+    void OpenProject(string id)
+    {
+        if (busy) return;   // a reply in flight must land in its own project
+        Store.Open(id);
+        ResetView();
+    }
+
+    string? editing, confirmDelete;
+    string editName = "", editDesc = "";
+    bool describing;
+
+    void StartEdit(ProjectStore.Info info)
+    {
+        editing = info.Id;
+        var p = Store.Get(info.Id);
+        editName = p.Name ?? info.Title;
+        editDesc = p.Description ?? "";
+        confirmDelete = null;
+    }
+
+    void SaveEdit(string id)
+    {
+        Store.Rename(id, editName, editDesc);
+        editing = null;
+    }
+
+    async Task Describe(string id)
+    {
+        describing = true;
+        try { editDesc = await Orchestrator.DescribeAsync(id) ?? editDesc; }
+        catch (Exception ex) { editDesc = $"(couldn't generate: {ex.Message})"; }
+        describing = false;
+    }
+
+    void DeleteProject(string id)
+    {
+        var wasOpen = id == P.Id;
+        Store.Delete(id);
+        confirmDelete = null;
+        if (wasOpen) ResetView();
+    }
+
+    void NewProject()
+    {
+        Store.Create();
+        ResetView();
+        drawer = null;
+    }
+
+    void ResetView()
+    {
+        focus = null;
+        selected = null;
+        input = "";
+        openFlow = null;
+        ClearHighlight();
+    }
+
+    void LoadSample()
+    {
+        Store.AddRevision(Sample.ECommerce(), "Loaded sample");
+        Store.Save();
+        focus = null;
+    }
+}

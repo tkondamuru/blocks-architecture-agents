@@ -1,0 +1,26 @@
+@implements IDisposable
+@inject IJSRuntime JS
+
+<div class="mermaid-host @Class" @ref="host"></div>
+
+@code {
+    [Parameter] public string? Text { get; set; }
+    [Parameter] public string? Class { get; set; }
+    [Parameter] public EventCallback<string?> OnNodeClick { get; set; }
+
+    ElementReference host;
+    string? rendered;
+    DotNetObjectReference<MermaidView>? self;
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender && Text == rendered) return;
+        rendered = Text;
+        self ??= DotNetObjectReference.Create(this);
+        await JS.InvokeVoidAsync("blocks.render", host, Text ?? "", OnNodeClick.HasDelegate ? self : null);
+    }
+
+    [JSInvokable] public Task NodeClicked(string? nodeId) => OnNodeClick.InvokeAsync(nodeId);
+
+    public void Dispose() => self?.Dispose();
+}

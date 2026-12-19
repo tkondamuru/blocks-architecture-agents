@@ -1,0 +1,15 @@
+# build output
+bin/
+obj/
+
+# IDE / per-user
+.vs/
+*.user
+.claude/settings.local.json
+
+# your projects and chat history stay local
+App_Data/
+
+# secrets never belong in the repo (the API key lives in the Foundry__ApiKey env var)
+*.env
+appsettings.*.local.json

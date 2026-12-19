@@ -1,0 +1,383 @@
+using System.Text.Json;
+using Blocks.Model;
+
+namespace Blocks.Agents;
+
+/// Every project (chat + all revisions + constraints) is one readable JSON file: App_Data/projects/{id}.json.
+/// Nothing is ever deleted; "New" just starts another file. The open project is kept in memory.
+public class ProjectStore
+{
+    readonly string dir;
+    static readonly JsonSerializerOptions Pretty = new(Json.Options) { WriteIndented = true };
+    public Project Project { get; private set; }
+
+    public record Info(string Id, string Title, string? Description, DateTime Updated, int Calls, long Tokens, decimal Cost);
+
+    public ProjectStore(IWebHostEnvironment env)
+    {
+        var appData = Path.Combine(env.ContentRootPath, "App_Data");
+        dir = Path.Combine(appData, "projects");
+        Directory.CreateDirectory(dir);
+
+        // one-time move of the old single-project file
+        var legacy = Path.Combine(appData, "project.json");
+        if (File.Exists(legacy))
+        {
+            var old = Read(legacy) ?? new();
+            old.Id = NewId(File.GetLastWriteTime(legacy));
+            File.WriteAllText(FileOf(old.Id), JsonSerializer.Serialize(old, Pretty));
+            File.Move(legacy, legacy + ".migrated", overwrite: true);
+        }
+
+        Project = List().FirstOrDefault() is { } latest ? Load(latest.Id) : Create();
+    }
+
+    /// Newest first.
+    public List<Info> List() => Directory.GetFiles(dir, "*.json")
+        .Select(f => (file: f, p: Read(f)))
+        .Where(x => x.p != null)
+        .Select(x => new Info(x.p!.Id, x.p.Title, x.p.Description, File.GetLastWriteTime(x.file),
+                              x.p.Calls.Count(), x.p.Calls.Sum(c => c.InputTokens + c.OutputTokens), x.p.Cost))
+        .OrderByDescending(i => i.Updated).ToList();
+
+    public void Open(string id) => Project = Load(id);
+
+    /// The open project, or that project loaded from its file.
+    public Project Get(string id) => id == Project.Id ? Project : Load(id);
+
+    public void Rename(string id, string? name, string? description)
+    {
+        var p = Get(id);
+        p.Name = string.IsNullOrWhiteSpace(name) ? null : name.Trim();
+        p.Description = string.IsNullOrWhiteSpace(description) ? null : description.Trim();
+        Save(p);
+    }
+
+    /// Not erased: the file moves to App_Data/projects/deleted/, so it can be put back by hand.
+    public void Delete(string id)
+    {
+        var deleted = Path.Combine(dir, "deleted");
+        Directory.CreateDirectory(deleted);
+        File.Move(FileOf(id), Path.Combine(deleted, $"{Path.GetFileName(id)}.json"), overwrite: true);
+        if (id == Project.Id) Project = List().FirstOrDefault() is { } next ? Load(next.Id) : Create();
+    }
+
+    public Project Create()
+    {
+        Project = new Project { Id = NewId(DateTime.Now) };
+        Save();
+        return Project;
+    }
+
+    public string? ModelJson(string id) =>
+        File.Exists(FileOf(id)) ? JsonSerializer.Serialize(Load(id).Model, Pretty) : null;
+
+    public void Save() => Save(Project);
+    public void Save(Project p) => File.WriteAllText(FileOf(p.Id), JsonSerializer.Serialize(p, Pretty));
+
+    Project Load(string id) => Read(FileOf(id)) ?? throw new FileNotFoundException($"No project '{id}'");
+    static Project? Read(string file) => JsonSerializer.Deserialize<Project>(File.ReadAllText(file), Json.Options);
+    string FileOf(string id) => Path.Combine(dir, Path.GetFileName(id) + ".json");   // GetFileName: no path tricks
+    string NewId(DateTime at)
+    {
+        var id = at.ToString("yyyyMMdd-HHmmss");
+        for (var n = 2; File.Exists(FileOf(id)); n++) id = $"{at:yyyyMMdd-HHmmss}-{n}";
+        return id;
+    }
+
+    public Revision AddRevision(ArchitectureModel model, string trigger, List<PatchOp>? patches = null, List<string>? tradeoffs = null)
+    {
+        var rev = new Revision
+        {
+            Id = $"r{Project.Revisions.Count + 1}",
+            ParentId = Project.CurrentRevisionId,
+            Trigger = trigger,
+            Model = model,
+            Patches = patches ?? [],
+            Diff = PatchApplier.ComputeDiff(Project.Model, model),
+            Tradeoffs = tradeoffs ?? [],
+        };
+        Project.Revisions.Add(rev);
+        Project.CurrentRevisionId = rev.Id;
+        return rev;
+    }
+
+    public void View(string revisionId) { Project.CurrentRevisionId = revisionId; Save(); }
+
+    /// Delete a flow as a new revision (no model call), so the previous revision still has it.
+    public void RemoveFlow(string flowId)
+    {
+        var name = Project.Model.Flows.FirstOrDefault(f => f.Id == flowId)?.Name ?? flowId;
+        List<PatchOp> patches = [new() { Op = "removeFlow", Id = flowId }];
+        var applied = PatchApplier.Apply(Project.Model, patches);
+        if (applied.Errors.Count > 0) return;
+        AddRevision(applied.Model, $"Removed flow: {name}", patches);
+        Save();
+    }
+
+    public void AddConstraint(Constraint c)
+    {
+        c.Id = $"k{Project.Constraints.Select(x => int.TryParse(x.Id.TrimStart('k'), out var n) ? n : 0).DefaultIfEmpty().Max() + 1}";
+        Project.Constraints.Add(c);
+        Save();
+    }
+
+    /// "Already exists" picked from the catalog: add the component in code (a revision, no model call) and lock it.
+    /// If the diagram already has it (Catalog.Match), just lock that component.
+    public void AddExisting(Constraint c, Catalog.Item item)
+    {
+        if (Catalog.Match(Project.Model, item) is { } present) c.ComponentId = present.Id;
+        else
+        {
+            List<PatchOp> patches = [new() { Op = "addComponent", Component = new Component { Id = item.Id, Name = item.Name, Type = item.Type, Tech = item.Tech } }];
+            var applied = PatchApplier.Apply(Project.Model, patches);
+            if (applied.Errors.Count > 0) throw new InvalidOperationException(string.Join("; ", applied.Errors));
+            AddRevision(applied.Model, $"Existing: {item.Name}", patches);
+            c.ComponentId = item.Id;
+        }
+        AddConstraint(c);   // saves
+    }
+
+    public void RemoveConstraint(string id) { Project.Constraints.RemoveAll(c => c.Id == id); Save(); }
+
+    public void AcceptConstraint(string id)
+    {
+        if (Project.Constraints.FirstOrDefault(c => c.Id == id) is { } c) { c.Status = "active"; Save(); }
+    }
+}
+
+/// One chat turn: Router (question, advise or change?) -> Architect proposes patches -> code applies + validates (retry)
+/// -> new revision -> Explainer annotates. Questions skip straight to the Explainer; advise goes to the Advisor only.
+public class Orchestrator(ProjectStore store, RouterAgent router, ArchitectAgent architect, ExplainerAgent explainer, AdvisorAgent advisor,
+                          FlowAgent flowAgent, ILogger<Orchestrator> log)
+{
+    const int MaxRetries = 2;
+    Action<string> status = _ => { };
+
+    /// <param name="intent">Skip the Router when the caller already knows (e.g. "change" for an Advisor option's "Use this").</param>
+    /// <param name="source">For "flow": the explanation to turn into a flow (default: the latest explanation in the chat).</param>
+    public async Task<ChatEntry> SendAsync(string text, string? about, Action<string>? progress = null, string? intent = null,
+                                           string? source = null, CancellationToken ct = default)
+    {
+        status = progress ?? (_ => { });
+        var p = store.Project;
+        p.Messages.Add(new ChatEntry { Role = "user", Text = text, About = about });
+        var reply = new ChatEntry { Role = "assistant" };
+        p.Messages.Add(reply);
+        Meter.Calls = reply.Calls;   // every model call below is recorded on this reply
+        try
+        {
+            status("Reading your message…");
+            var routed = intent ?? await Timed("Router", () => router.RouteAsync(p, text, ct));
+            if (routed == "flow")
+                await FlowAsync(p, text, source, reply, ct);
+            else
+                await RunAsync(p, text, about, reply, routed, ct);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            log.LogError(ex, "Turn failed");
+            reply.Errors.Add(ex.Message);
+        }
+        Meter.Calls = null;
+        log.LogInformation("Turn cost ${Cost:0.0000} over {Count} call(s); project total ${Total:0.0000}", reply.Cost, reply.Calls.Count, p.Cost);
+        store.Save();
+        return reply;
+    }
+
+    async Task RunAsync(Project p, string text, string? about, ChatEntry reply, string intent, CancellationToken ct)
+    {
+        var before = p.Model;
+        var errors = new List<string>();
+        ArchitectResponse proposal = new();
+        PatchApplier.Result? applied = null;
+        List<Constraint> constraints = p.Constraints;
+        List<string> warnings = [];
+
+        log.LogInformation("Intent={Intent}", intent);
+
+        if (intent == "advise")
+        {
+            status("Advisor is comparing options…");
+            var advice = await Timed("Advisor", () => advisor.AdviseAsync(p, text, about, ct));
+            var known = p.Model.Components.Select(c => c.Id!).ToHashSet();
+            reply.Options = advice.Options.Take(3).ToList();
+            reply.Recommendation = advice.Recommendation;
+            reply.Focus = advice.Focus.Where(known.Contains).ToList();
+            if (reply.Options.Count == 0) reply.Errors.Add("The Advisor returned no options; try rephrasing.");
+            if (reply.Focus.Count > 0)
+                reply.Diagram = MermaidRenderer.Render(p.Model, new RenderOptions { OnlyFocus = true, Focus = reply.Focus.ToHashSet(), Locked = p.LockedIds() });
+            return;
+        }
+
+        for (var attempt = 0; intent == "change" && attempt <= MaxRetries; attempt++)
+        {
+            status(attempt == 0 ? "Architect is designing…" : $"Architect is fixing {errors.Count} problem(s), retry {attempt}…");
+            proposal = await Timed($"Architect attempt {attempt + 1}", () => architect.ProposeAsync(p, text, about, errors, ct));
+            proposal.Patches.RemoveAll(x => x.Op is "setFlow" or "removeFlow");   // flows belong to the Flow agent
+            log.LogInformation("Architect intent={Intent} patches={Count}", proposal.Intent, proposal.Patches.Count);
+            if (proposal.Intent == "question" || proposal.Patches.Count == 0) { applied = null; errors = []; break; }
+
+            applied = PatchApplier.Apply(before, proposal.Patches);
+            constraints = Json.Clone(p.Constraints);
+            foreach (var (constraintId, componentId) in applied.Bindings)
+                if (constraints.FirstOrDefault(c => c.Id == constraintId && c.Kind == "existing") is { } k) k.ComponentId = componentId;
+
+            var check = Validator.Validate(before, applied.Model, constraints);
+            errors = [.. applied.Errors, .. check.Errors];
+            warnings = check.Warnings;
+            if (errors.Count == 0) break;
+            log.LogWarning("Rejected patches: {Errors}", string.Join(" | ", errors));
+        }
+
+        if (errors.Count > 0)
+        {
+            reply.Text = $"I couldn't produce a valid change after {MaxRetries + 1} tries:";
+            reply.Errors = errors;
+            return;
+        }
+
+        Revision? rev = null;
+        if (applied != null)
+        {
+            // a flow whose links were removed or now point elsewhere tells an old story: flag it (rebuild or delete in the Flows panel)
+            var oldEnds = before.Connections.ToDictionary(c => c.Id!, c => (c.From, c.To));
+            var newEnds = applied.Model.Connections.ToDictionary(c => c.Id!, c => (c.From, c.To));
+            foreach (var f in applied.Model.Flows.Where(f => f.Steps.Any(s => !oldEnds.TryGetValue(s.Conn!, out var o)
+                                                                             || !newEnds.TryGetValue(s.Conn!, out var n) || o != n)))
+                f.Stale = true;
+            p.Constraints = constraints;
+            rev = store.AddRevision(applied.Model, text, proposal.Patches, proposal.Tradeoffs);
+            reply.RevisionId = rev.Id;
+            reply.Tradeoffs = proposal.Tradeoffs;
+            reply.Errors = warnings;
+        }
+        var componentIds = p.Model.Components.Select(c => c.Id).ToHashSet();
+        foreach (var s in proposal.SuggestedConstraints.Where(s => p.Constraints.All(c => !c.Text.Equals(s.Text, StringComparison.OrdinalIgnoreCase))))
+        {
+            var kind = Vocab.ConstraintKinds.Contains(s.Kind) ? s.Kind : "nfr";
+            var n = p.Constraints.Count + 1;
+            while (p.Constraints.Any(c => c.Id == $"s{n}")) n++;
+            p.Constraints.Add(new Constraint
+            {
+                Id = $"s{n}", Kind = kind, Text = s.Text, Status = "pending",
+                ComponentId = kind == "existing" && componentIds.Contains(s.ComponentId) ? s.ComponentId : null,
+                MatchTech = kind is "must-use" or "must-not" ? s.MatchTech : null,
+            });
+        }
+
+        status("Explainer is annotating…");
+        var ex = await Timed("Explainer", () => explainer.ExplainAsync(p, text, about, rev, ct));
+        var model = p.Model;
+        var ids = model.Components.Select(c => c.Id!).ToHashSet();
+        reply.Bullets = ex.Bullets.Take(5).ToList();
+        reply.Detail = ex.Detail;
+        reply.Focus = ex.Focus.Where(ids.Contains).ToList();
+        if (reply.Focus.Count == 0 && rev != null) reply.Focus = [.. rev.Diff.Added, .. rev.Diff.Changed];
+
+        if (rev != null && p.Description == null)
+        {
+            status("Describing the project…");
+            p.Description = await Timed("Describe", () => explainer.DescribeAsync(p, ct));
+        }
+
+        var flow = model.Flows.FirstOrDefault(f => f.Id == ex.FlowId);
+        reply.Diagram = MermaidRenderer.Render(model, new RenderOptions
+        {
+            OnlyFocus = true,
+            Flow = flow,
+            Focus = reply.Focus.ToHashSet(),
+            Locked = p.LockedIds(),
+            Diff = rev?.Diff,
+        });
+    }
+
+    /// Flow agent drafts component-to-component steps; here each step becomes an existing link (same or reverse
+    /// direction) or, if there is none, a new link. Saved as a revision, so it shows in history and can be undone.
+    async Task FlowAsync(Project p, string text, string? source, ChatEntry reply, CancellationToken ct)
+    {
+        var explanation = source ?? LatestExplanation(p) ?? text;
+        var errors = new List<string>();
+        for (var attempt = 0; attempt <= 2; attempt++)   // mini calls are cheap (~$0.001)
+        {
+            status(attempt == 0 ? "Flow agent is mapping the steps…" : "Flow agent is fixing the steps…");
+            var draft = await Timed("Flow", () => flowAgent.DraftAsync(p, explanation, errors, ct));
+            var model = p.Model;
+            var ids = model.Components.Select(c => c.Id!).ToHashSet();
+            errors = draft.Steps.Where(s => !ids.Contains(s.From) || !ids.Contains(s.To) || s.From == s.To)
+                .Select(s => $"Step {s.From} -> {s.To}: both must be different existing component ids.").ToList();
+            if (draft.Steps.Count == 0) errors.Add("No steps returned.");
+            if (errors.Count > 0) continue;
+
+            var patches = new List<PatchOp>();
+            var added = new Dictionary<(string, string), string>();
+            var next = model.Connections.Select(c => int.TryParse(c.Id?.TrimStart('c'), out var n) ? n : 0).DefaultIfEmpty().Max() + 1;
+            var flow = new Flow { Id = PatchApplier.Kebab(draft.Name), Name = draft.Name };
+            foreach (var s in draft.Steps)
+            {
+                var reverse = false;
+                var conn = model.Connections.FirstOrDefault(c => c.From == s.From && c.To == s.To)?.Id
+                           ?? added.GetValueOrDefault((s.From, s.To));
+                if (conn == null && model.Connections.FirstOrDefault(c => c.From == s.To && c.To == s.From) is { } back) { conn = back.Id; reverse = true; }
+                if (conn == null)
+                {
+                    conn = added[(s.From, s.To)] = $"c{next++}";
+                    patches.Add(new PatchOp { Op = "connect", Connection = new Connection { Id = conn, From = s.From, To = s.To, Kind = "async", Label = s.Label ?? "flow" } });
+                }
+                flow.Steps.Add(new FlowStep { Conn = conn, Note = s.Note, Reverse = reverse });
+            }
+            patches.Add(new PatchOp { Op = "setFlow", Flow = flow });
+
+            var applied = PatchApplier.Apply(model, patches);
+            errors = [.. applied.Errors, .. Validator.Validate(model, applied.Model, p.Constraints).Errors];
+            if (errors.Count > 0) continue;
+
+            var rev = store.AddRevision(applied.Model, $"Flow: {flow.Name}", patches);
+            reply.RevisionId = rev.Id;
+            reply.FlowId = flow.Id;
+            reply.Bullets = [$"{flow.Steps.Count} steps" + (added.Count > 0 ? $"; drew {added.Count} new link(s) the flow needed" : "; uses existing links only"),
+                             "▶ Play it below, or read the steps under Flows in the sidebar."];
+            reply.Diagram = MermaidRenderer.Render(applied.Model, new RenderOptions { OnlyFocus = true, Flow = flow, Locked = p.LockedIds() });
+            return;
+        }
+        reply.Text = "I couldn't map that explanation onto the diagram:";
+        reply.Errors = errors;
+    }
+
+    /// Question, bullets and detail of the most recent Explainer answer.
+    static string? LatestExplanation(Project p)
+    {
+        var i = p.Messages.FindLastIndex(m => m.Role == "assistant" && m.Bullets.Count > 0 && m.RevisionId == null && m.Options.Count == 0);
+        return i < 0 ? null : Explanation(p, i);
+    }
+
+    public static string ExplanationTitle(Project p, int replyIndex) =>
+        replyIndex > 0 && p.Messages[replyIndex - 1].Text is { Length: > 0 } q ? (q.Length > 80 ? q[..80] + "…" : q) : "latest explanation";
+
+    public static string Explanation(Project p, int replyIndex)
+    {
+        var r = p.Messages[replyIndex];
+        var q = replyIndex > 0 ? p.Messages[replyIndex - 1].Text : "";
+        return $"Question: {q}\nAnswer:\n- {string.Join("\n- ", r.Bullets)}" + (r.Detail != null ? $"\n{r.Detail}" : "");
+    }
+
+    /// (Re)write a project's description from its current diagram; the call is counted in that project's cost.
+    public async Task<string?> DescribeAsync(string projectId, CancellationToken ct = default)
+    {
+        var p = store.Get(projectId);
+        if (p.Model.Components.Count == 0) return null;
+        Meter.Calls = p.OtherCalls;
+        try { p.Description = await explainer.DescribeAsync(p, ct); }
+        finally { Meter.Calls = null; }
+        store.Save(p);
+        return p.Description;
+    }
+
+    async Task<T> Timed<T>(string what, Func<Task<T>> call)
+    {
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        var result = await call();
+        log.LogInformation("{What} took {Seconds:0.0}s", what, sw.Elapsed.TotalSeconds);
+        return result;
+    }
+}
