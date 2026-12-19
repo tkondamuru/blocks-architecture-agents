@@ -1,0 +1,7 @@
+.git
+.claude
+**/bin
+**/obj
+App_Data
+*.env
+appsettings.*.local.json
