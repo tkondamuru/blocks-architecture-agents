@@ -91,6 +91,7 @@ Stack: .NET 10 Blazor Server · Microsoft.Extensions.AI · Azure AI Foundry (Ope
 - **Advisor**: same model as the Architect, different job: compare choices honestly. No patch ability, so asking for options can never change the diagram.
 - **Flow agent**: the Architect no longer writes flows (they were thin). The Explainer explains well, so the flow is built *from* its answer.
 - If the Router guesses "change" but the Architect returns no patches, the turn falls back to Explainer-only.
+- Every reply shows which agent answered (`→ Explainer`, `→ Advisor (you)`…). Wrong one? **re-send as…** sends the same message to another agent, skipping the Router.
 
 Typical timings seen: Router ~1s · Architect 20–70s (first design is the longest) · Explainer ~1s.
 The server log prints each step's duration.
@@ -147,7 +148,9 @@ Patch ops: `addComponent`, `updateComponent`, `removeComponent`, `mergeComponent
 | `Model/MermaidRenderer.cs` | Model → Mermaid (canvas, mini diagrams, flow steps, highlights) |
 | `Agents/Agents.cs` | Foundry clients per role, shared context, Router, Architect, Advisor, Flow and Explainer prompts |
 | `Agents/Orchestrator.cs` | The turn loop above + `ProjectStore` (one JSON file per project) |
-| `Components/Pages/Home.razor` | Chat / canvas / refine UI |
+| `Components/Pages/Home.razor` | Layout, sending, canvas highlight + flow playback |
+| `Components/Panels/*.razor` | ChatMessage (incl. "→ agent" route + re-send), FlowsPanel, ConstraintsPanel, ProjectsDrawer, BlocksDrawer |
+| `Components/Ui.cs` | Small display helpers (names, $, step titles, route → agent label) |
 | `wwwroot/js/diagram.js` | The only JS: render Mermaid, report node clicks |
 
 ## Setup

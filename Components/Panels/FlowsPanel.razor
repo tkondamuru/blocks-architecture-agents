@@ -1,0 +1,52 @@
+@* Sidebar list of flows: open to read the steps, click a step to pin it on the canvas, play, delete. *@
+@inject ProjectStore Store
+
+<h4>Flows</h4>
+@if (P.Model.Flows.Count == 0) { <p class="muted small">Ask how something works, then 🎞 build flow on the answer.</p> }
+@foreach (var f in P.Model.Flows)
+{
+    var open = OpenFlow == f.Id;
+    <div class="flow @(open ? "open" : "")">
+        <div class="flow-head">
+            <button class="link" title="Show the steps" @onclick="() => OpenFlowChanged.InvokeAsync(open ? null : f.Id)">@(open ? "▾" : "▸") @f.Name</button>
+            @if (f.Stale) { <span class="warn small" title="A later change removed some of its links. Rebuild it from a new explanation, or delete it.">⚠ stale</span> }
+            <span class="spacer"></span>
+            <button class="link" title="Play" disabled="@Playing" @onclick="() => OnPlay.InvokeAsync(f)">▶</button>
+            <button class="link" title="Delete (as a new revision; earlier revisions keep it)" disabled="@(Busy || Playing)"
+                    @onclick="() => Delete(f.Id!)">🗑</button>
+        </div>
+        @if (open)
+        {
+            <ol class="steps">
+                @for (var i = 0; i < f.Steps.Count; i++)
+                {
+                    var n = i;
+                    <li class="@(ActiveFlow == f && ActiveStep == n ? "on" : "")" title="Show this step on the canvas"
+                        @onclick="() => OnShowStep.InvokeAsync((f, n))">
+                        <strong>@Ui.StepTitle(P.Model, f.Steps[n])</strong>
+                        <div class="small">@f.Steps[n].Note</div>
+                    </li>
+                }
+            </ol>
+        }
+    </div>
+}
+
+@code {
+    [Parameter, EditorRequired] public Project P { get; set; } = default!;
+    [Parameter] public bool Busy { get; set; }
+    [Parameter] public bool Playing { get; set; }
+    [Parameter] public Flow? ActiveFlow { get; set; }
+    [Parameter] public int? ActiveStep { get; set; }
+    [Parameter] public string? OpenFlow { get; set; }
+    [Parameter] public EventCallback<string?> OpenFlowChanged { get; set; }
+    [Parameter] public EventCallback<Flow> OnPlay { get; set; }
+    [Parameter] public EventCallback<(Flow, int)> OnShowStep { get; set; }
+    [Parameter] public EventCallback OnChanged { get; set; }
+
+    async Task Delete(string flowId)
+    {
+        Store.RemoveFlow(flowId);
+        await OnChanged.InvokeAsync();   // new revision: the canvas redraws
+    }
+}

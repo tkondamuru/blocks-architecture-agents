@@ -190,6 +190,8 @@ public class ChatEntry
     public List<AdviceOption> Options { get; set; } = [];   // advise turns: the options compared
     public string? Recommendation { get; set; }
     public string? FlowId { get; set; }                // flow turns: the flow built
+    public string? Route { get; set; }                 // question | advise | change | flow
+    public bool RouteChosen { get; set; }              // true = you picked it (button/re-send), false = the Router did
     public List<ApiCall> Calls { get; set; } = [];     // every Foundry call made for this reply
     [JsonIgnore] public decimal Cost => Calls.Sum(c => c.Cost);
 }

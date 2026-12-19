@@ -169,6 +169,8 @@ public class Orchestrator(ProjectStore store, RouterAgent router, ArchitectAgent
         {
             status("Reading your message…");
             var routed = intent ?? await Timed("Router", () => router.RouteAsync(p, text, ct));
+            reply.Route = routed;
+            reply.RouteChosen = intent != null;
             if (routed == "flow")
                 await FlowAsync(p, text, source, reply, ct);
             else

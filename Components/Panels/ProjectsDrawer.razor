@@ -1,0 +1,111 @@
+@* Drawer body: project list with name + AI description, edit, info, delete, open. *@
+@inject ProjectStore Store
+@inject Orchestrator Orchestrator
+
+<div class="footer-actions">
+    <button disabled="@Busy" @onclick="NewProject">+ New</button>
+    <button disabled="@Busy" @onclick="LoadSample">Load sample</button>
+    @if (P.Revisions.Count > 0) { <a class="button" href="projects/@P.Id/model.json" download>⤓ JSON</a> }
+</div>
+@foreach (var info in Store.List())
+{
+    var open = info.Id == P.Id;
+    <div class="project @(open ? "current" : "")">
+        @if (editing == info.Id)
+        {
+            <input @bind="editName" placeholder="@info.Title" />
+            <textarea @bind="editDesc" rows="3" placeholder="Short description"></textarea>
+            <div class="footer-actions">
+                <button @onclick="() => SaveEdit(info.Id)">Save</button>
+                <button @onclick="() => editing = null">Cancel</button>
+                <button disabled="@(Busy || describing)" title="Let the Explainer (mini model) rewrite it from the current diagram, ~$0.001"
+                        @onclick="() => Describe(info.Id)">@(describing ? "writing…" : "✨ AI rewrite")</button>
+            </div>
+        }
+        else
+        {
+            <div class="project-head">
+                <strong>@info.Title</strong>
+                <span class="spacer"></span>
+                <span class="icon" title="@($"id {info.Id}\nupdated {info.Updated:MMM d HH:mm}\n{info.Calls} calls · {info.Tokens:N0} tokens\n{Ui.Usd(info.Cost)} (estimate)\nApp_Data/projects/{info.Id}.json")">ⓘ</span>
+                <button class="link" title="Edit name and description" @onclick="() => StartEdit(info)">✎</button>
+                <button class="link" title="Delete project" disabled="@(Busy && open)" @onclick="() => confirmDelete = info.Id">🗑</button>
+                @if (open) { <span class="muted small">open</span> }
+                else { <button class="link" disabled="@Busy" title="Open this project" @onclick="() => Open(info.Id)">Open ↗</button> }
+            </div>
+            <div class="muted small">@(info.Description ?? "No description yet: it's written after the first design, or use ✎ → ✨.")</div>
+            @if (confirmDelete == info.Id)
+            {
+                <div class="warn small">
+                    Delete “@info.Title”? It moves to App_Data/projects/deleted.
+                    <button @onclick="() => DeleteProject(info.Id)">Delete</button>
+                    <button @onclick="() => confirmDelete = null">Keep</button>
+                </div>
+            }
+        }
+    </div>
+}
+
+@code {
+    [Parameter, EditorRequired] public Project P { get; set; } = default!;
+    [Parameter] public bool Busy { get; set; }
+    [Parameter] public EventCallback OnSwitched { get; set; }   // another project (or a new revision) is now on screen
+    [Parameter] public EventCallback OnClose { get; set; }
+
+    string? editing, confirmDelete;
+    string editName = "", editDesc = "";
+    bool describing;
+
+    Task Open(string id)
+    {
+        if (Busy) return Task.CompletedTask;   // a reply in flight must land in its own project
+        Store.Open(id);
+        return OnSwitched.InvokeAsync();
+    }
+
+    async Task NewProject()
+    {
+        Store.Create();
+        await OnSwitched.InvokeAsync();
+        await OnClose.InvokeAsync();
+    }
+
+    Task LoadSample()
+    {
+        Store.AddRevision(Sample.ECommerce(), "Loaded sample");
+        Store.Save();
+        return OnSwitched.InvokeAsync();
+    }
+
+    void StartEdit(ProjectStore.Info info)
+    {
+        editing = info.Id;
+        var p = Store.Get(info.Id);
+        editName = p.Name ?? info.Title;
+        editDesc = p.Description ?? "";
+        confirmDelete = null;
+    }
+
+    Task SaveEdit(string id)
+    {
+        Store.Rename(id, editName, editDesc);
+        editing = null;
+        return OnSwitched.InvokeAsync();   // the title shows in the canvas header and menu
+    }
+
+    async Task Describe(string id)
+    {
+        describing = true;
+        try { editDesc = await Orchestrator.DescribeAsync(id) ?? editDesc; }
+        catch (Exception ex) { editDesc = $"(couldn't generate: {ex.Message})"; }
+        describing = false;
+    }
+
+    async Task DeleteProject(string id)
+    {
+        var wasOpen = id == P.Id;
+        Store.Delete(id);
+        confirmDelete = null;
+        if (wasOpen) await OnSwitched.InvokeAsync();
+    }
+}

@@ -1,0 +1,60 @@
+@* Sidebar constraints: list, accept suggested ones, remove, add. *@
+@inject ProjectStore Store
+
+<h4>Constraints</h4>
+@foreach (var c in P.Constraints)
+{
+    <div class="constraint @c.Status">
+        <span class="kind">@c.Kind</span> @c.Text
+        @if (c.ComponentId != null) { <span class="muted"> 🔒 @Ui.Name(P.Model, c.ComponentId)</span> }
+        @if (c.MatchTech != null) { <span class="muted"> ~@c.MatchTech</span> }
+        <span class="spacer"></span>
+        @if (c.Status == "pending") { <button class="link" title="accept" @onclick="() => Changed(() => Store.AcceptConstraint(c.Id))">✓</button> }
+        <button class="link" title="remove" @onclick="() => Changed(() => Store.RemoveConstraint(c.Id))">✕</button>
+    </div>
+}
+<div class="add-constraint">
+    <select @bind="newKind">@foreach (var k in Vocab.ConstraintKinds) { <option>@k</option> }</select>
+    <input @bind="newText" placeholder="e.g. Oracle 19c stays on-prem" />
+    @if (newKind == "existing")
+    {
+        <select @bind="newComponent" title="Which component already exists?">
+            <option value="">(agent adds it)</option>
+            @if (P.Model.Components.Count > 0)
+            {
+                <optgroup label="On the diagram">
+                    @foreach (var c in P.Model.Components) { <option value="@c.Id">@c.Name</option> }
+                </optgroup>
+            }
+        </select>
+    }
+    @if (newKind is "must-use" or "must-not") { <input @bind="newMatch" placeholder="tech to match, e.g. Kubernetes" /> }
+    <button @onclick="Add">Add</button>
+</div>
+
+@code {
+    [Parameter, EditorRequired] public Project P { get; set; } = default!;
+    [Parameter] public EventCallback OnChanged { get; set; }   // locks change how the canvas draws
+
+    string newKind = "existing", newText = "", newMatch = "", newComponent = "";
+
+    Task Changed(Action action)
+    {
+        action();
+        return OnChanged.InvokeAsync();
+    }
+
+    Task Add()
+    {
+        if (string.IsNullOrWhiteSpace(newText)) return Task.CompletedTask;
+        Store.AddConstraint(new Constraint
+        {
+            Kind = newKind,
+            Text = newText.Trim(),
+            ComponentId = newKind == "existing" && newComponent != "" ? newComponent : null,
+            MatchTech = newKind is "must-use" or "must-not" && newMatch != "" ? newMatch.Trim() : null,
+        });
+        newText = newMatch = newComponent = "";
+        return OnChanged.InvokeAsync();
+    }
+}

@@ -1,0 +1,96 @@
+@* One chat message: text, mini diagram, bullets, Advisor options, cost, actions, and which agent answered. *@
+
+<div class="msg @M.Role">
+    @if (M.Route != null)
+    {
+        <div class="route">
+            <span title="@(M.RouteChosen ? "You chose this route" : "The Router chose this route")">→ @Ui.Agent(M)@(M.RouteChosen ? " (you)" : "")</span>
+            @if (Question is { Length: > 0 } q)
+            {
+                <select disabled="@Busy" title="Wrong agent? Send the same message to another one (skips the Router)"
+                        @onchange="e => Resend(q, e.Value as string)">
+                    <option value="">re-send as…</option>
+                    @foreach (var (route, label) in Ui.Routes.Where(r => r.Route != M.Route)) { <option value="@route">@label</option> }
+                </select>
+            }
+        </div>
+    }
+    @if (M.About != null) { <span class="chip">about @Ui.Name(P.Model, M.About)</span> }
+    @if (!string.IsNullOrEmpty(M.Text)) { <div>@M.Text</div> }
+    @if (M.Diagram != null) { <MermaidView Text="@M.Diagram" Class="mini" /> }
+    @if (M.Bullets.Count > 0) { <ul>@foreach (var b in M.Bullets) { <li>@b</li> }</ul> }
+    @if (M.Options.Count > 0)
+    {
+        <div class="options">
+            @foreach (var o in M.Options)
+            {
+                <div class="option">
+                    <strong>@o.Name</strong>
+                    @foreach (var x in o.Pros) { <div class="pro">+ @x</div> }
+                    @foreach (var x in o.Cons) { <div class="con">− @x</div> }
+                    @if (o.Fit != null) { <div class="muted small">fit: @o.Fit</div> }
+                    <button disabled="@Busy" title="Sends: @o.Request" @onclick="@(() => OnSend.InvokeAsync(new(o.Request, "change", null)))">Use this</button>
+                </div>
+            }
+        </div>
+        @if (M.Recommendation != null) { <div class="recommend">★ @M.Recommendation</div> }
+    }
+    @foreach (var t in M.Tradeoffs) { <div class="tradeoff">⚖ @t</div> }
+    @foreach (var e in M.Errors) { <div class="warn">⚠ @e</div> }
+    @if (M.Detail != null) { <details><summary>detail</summary>@M.Detail</details> }
+    @if (M.Calls.Count > 0)
+    {
+        <details class="cost">
+            <summary>💲 @Ui.Usd(M.Cost) · @M.Calls.Count call(s) · @M.Calls.Sum(c => c.InputTokens + c.OutputTokens).ToString("N0") tokens</summary>
+            <table>
+                <tr><th>agent</th><th>in</th><th>out</th><th>s</th><th>$</th></tr>
+                @foreach (var c in M.Calls)
+                {
+                    <tr title="@c.Deployment · cached @c.CachedInputTokens · reasoning @c.ReasoningTokens">
+                        <td>@c.Agent</td><td>@c.InputTokens.ToString("N0")</td><td>@c.OutputTokens.ToString("N0")</td>
+                        <td>@c.Seconds</td><td>@Ui.Usd(c.Cost)</td>
+                    </tr>
+                }
+            </table>
+        </details>
+    }
+    @if (M.Role == "assistant" && (M.RevisionId != null || M.Focus.Count > 0 || IsExplanation))
+    {
+        var flow = P.Model.Flows.FirstOrDefault(f => f.Id == M.FlowId);
+        <div class="msg-actions">
+            @if (M.RevisionId != null) { <button class="link" @onclick="() => OnView.InvokeAsync(M.RevisionId)">view @M.RevisionId</button> }
+            @if (M.Focus.Count > 0) { <button class="link" @onclick="() => OnHighlight.InvokeAsync(M.Focus)">highlight on canvas</button> }
+            @if (flow != null) { <button class="link" disabled="@Playing" @onclick="() => OnPlay.InvokeAsync(flow)">▶ play</button> }
+            @if (IsExplanation)
+            {
+                <button class="link" disabled="@Busy" title="Flow agent (mini) turns this answer into numbered steps on the diagram"
+                        @onclick="BuildFlow">🎞 build flow</button>
+            }
+        </div>
+    }
+</div>
+
+@code {
+    public record SendRequest(string Text, string? Intent, string? Source);
+
+    [Parameter, EditorRequired] public ChatEntry M { get; set; } = default!;
+    [Parameter, EditorRequired] public Project P { get; set; } = default!;
+    [Parameter] public bool Busy { get; set; }
+    [Parameter] public bool Playing { get; set; }
+    [Parameter] public EventCallback<SendRequest> OnSend { get; set; }
+    [Parameter] public EventCallback<string> OnView { get; set; }
+    [Parameter] public EventCallback<List<string>> OnHighlight { get; set; }
+    [Parameter] public EventCallback<Flow> OnPlay { get; set; }
+
+    int Index => P.Messages.IndexOf(M);
+
+    /// The user message this reply answers.
+    string? Question => M.Role == "assistant" && Index > 0 && P.Messages[Index - 1].Role == "user" ? P.Messages[Index - 1].Text : null;
+
+    bool IsExplanation => M.Role == "assistant" && M.Bullets.Count > 0 && M.RevisionId == null && M.Options.Count == 0 && M.FlowId == null;
+
+    Task BuildFlow() => OnSend.InvokeAsync(new("Build a flow from this answer: " + Orchestrator.ExplanationTitle(P, Index), "flow",
+                                               Orchestrator.Explanation(P, Index)));
+
+    Task Resend(string question, string? route) => string.IsNullOrEmpty(route) ? Task.CompletedTask : OnSend.InvokeAsync(new(question, route, null));
+}

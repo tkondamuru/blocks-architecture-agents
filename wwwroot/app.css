@@ -152,3 +152,7 @@ table.blocks tr.locked td:first-child { color: #888; }
 .flow .steps li { padding: 3px 4px; border-radius: 6px; cursor: pointer; }
 .flow .steps li:hover { background: #f4f6fb; }
 .flow .steps li.on { background: #1f6feb; color: #fff; }
+
+/* Which agent answered a reply, and "re-send as" to correct the Router */
+.route { display: flex; align-items: center; gap: 6px; font-size: 11px; color: #667; margin-bottom: 4px; }
+.route select { font-size: 11px; padding: 0 2px; border: 1px solid #ddd; border-radius: 4px; background: #fff; color: #667; }
