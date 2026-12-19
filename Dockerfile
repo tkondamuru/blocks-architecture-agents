@@ -4,7 +4,11 @@ WORKDIR /src
 COPY Blocks.csproj ./
 RUN dotnet restore Blocks.csproj
 COPY . ./
-RUN dotnet publish Blocks.csproj -c Release -o /app/publish --no-restore
+# No --no-restore: a csproj-only restore drops the framework static web
+# assets (_framework/blazor.web.js) from the publish manifest, which
+# leaves the Blazor circuit dead. Restore again with the full source
+# present (packages are already cached from the layer above).
+RUN dotnet publish Blocks.csproj -c Release -o /app/publish
 
 FROM mcr.microsoft.com/dotnet/aspnet:10.0 AS final
 WORKDIR /app
