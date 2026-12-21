@@ -10,7 +10,11 @@ public record RenderOptions
     public ISet<string>? Focus { get; init; }       // highlight these components
     public bool OnlyFocus { get; init; }            // mini diagram: draw only the focus (+ neighbours if just one)
     public Flow? Flow { get; init; }                // number this flow's edges (and with OnlyFocus: draw only the flow)
-    public string? ActiveLink { get; init; }        // "play flow" current step
+    public string? ActiveLink { get; init; }        // "play flow" current step: dashed line, dashes run the way the data goes
+    public bool ActiveReverse { get; init; }        //   data moves against the link's arrow
+    public string? StepFrom { get; init; }          //   coloured as the sender
+    public string? StepTo { get; init; }            //   coloured as the receiver
+    public string? ActiveNode { get; init; }        //   a step inside one component: dashed, moving border
     public string? Selected { get; init; }          // component clicked by the user
 }
 
@@ -49,7 +53,7 @@ public static class MermaidRenderer
         WriteNodes(null, "  ");
 
         // edges
-        var stepNo = o.Flow?.Steps.Select((s, i) => (s.Conn, i)).GroupBy(x => x.Conn!).ToDictionary(g => g.Key, g => g.First().i + 1) ?? [];
+        var stepNo = o.Flow?.Steps.Select((s, i) => (s.Conn, i)).Where(x => x.Conn != null).GroupBy(x => x.Conn!).ToDictionary(g => g.Key, g => g.First().i + 1) ?? [];
         var linkStyles = new List<string>();
         for (var i = 0; i < links.Count; i++)
         {
@@ -66,7 +70,9 @@ public static class MermaidRenderer
                 ? $"  {NodeId(l.From!)} {arrow}|\"{Esc(label)}\"| {NodeId(l.To!)}"
                 : $"  {NodeId(l.From!)} {arrow} {NodeId(l.To!)}");
 
-            if (l.Id == o.ActiveLink) linkStyles.Add($"  linkStyle {i} stroke:#1f6feb,stroke-width:4px");
+            // keyframes live in app.css; spaces, not commas, in the dash array (commas separate linkStyle properties)
+            if (l.Id == o.ActiveLink)
+                linkStyles.Add($"  linkStyle {i} stroke:#1f6feb,stroke-width:4px,stroke-dasharray:10 6,animation:{(o.ActiveReverse ? "blocks-flow-rev" : "blocks-flow")} 0.8s linear infinite");
             else if (o.Diff?.AddedLinks.Contains(l.Id!) == true) linkStyles.Add($"  linkStyle {i} stroke:#2e8b57,stroke-width:3px");
             else if (o.Diff?.ChangedLinks.Contains(l.Id!) == true) linkStyles.Add($"  linkStyle {i} stroke:#d39e00,stroke-width:3px");
             else if (o.Focus is { Count: > 0 } f && !o.OnlyFocus && !(f.Contains(l.From!) && f.Contains(l.To!)))
@@ -81,6 +87,9 @@ public static class MermaidRenderer
         sb.AppendLine("  classDef focus fill:#ddeaff,stroke:#1f6feb,stroke-width:3px");
         sb.AppendLine("  classDef dim opacity:0.35");
         sb.AppendLine("  classDef selected stroke:#c2185b,stroke-width:3px");
+        sb.AppendLine("  classDef src fill:#dcf5dc,stroke:#2e8b57,stroke-width:3px");
+        sb.AppendLine("  classDef dst fill:#ffe5d0,stroke:#e8590c,stroke-width:3px");
+        sb.AppendLine("  classDef solo fill:#ddeaff,stroke:#1f6feb,stroke-width:3px,stroke-dasharray:8 5,animation:blocks-flow 0.8s linear infinite");
         foreach (var c in nodes)
         {
             var cls = ClassFor(c.Id!, o);
@@ -100,6 +109,7 @@ public static class MermaidRenderer
             var conns = o.Flow.Steps.Select(s => s.Conn).ToHashSet();
             links = m.Connections.Where(c => conns.Contains(c.Id)).ToList();
             keep = links.SelectMany(l => new[] { l.From!, l.To! }).ToHashSet();
+            keep.UnionWith(o.Flow.Steps.Where(s => s.Node != null).Select(s => s.Node!));
         }
         else
         {
@@ -114,6 +124,9 @@ public static class MermaidRenderer
 
     static string? ClassFor(string id, RenderOptions o)
     {
+        if (id == o.ActiveNode) return "solo";
+        if (id == o.StepFrom) return "src";
+        if (id == o.StepTo) return "dst";
         if (id == o.Selected) return "selected";
         if (o.Focus is { Count: > 0 } f)
             return f.Contains(id) ? (o.OnlyFocus ? null : "focus") : "dim";
@@ -136,6 +149,30 @@ public static class MermaidRenderer
             _ => $"{id}[{label}]",
         };
     }
+
+    /// Repairs a known slip in Mermaid the agents write inside ```mermaid blocks of Markdown: in a sequenceDiagram a ';'
+    /// ends the statement, so "R-->>AS: {a;b}" fails to parse. Inside message text it becomes the entity #59;.
+    public static string TidyAgentMermaid(string markdown)
+    {
+        if (!markdown.Contains("sequenceDiagram")) return markdown;
+        var lines = markdown.Split('\n');
+        bool inBlock = false, sequence = false;
+        for (var i = 0; i < lines.Length; i++)
+        {
+            var t = lines[i].Trim();
+            if (!inBlock && t.StartsWith("```mermaid", StringComparison.OrdinalIgnoreCase)) { inBlock = true; sequence = false; continue; }
+            if (inBlock && t == "```") { inBlock = false; continue; }
+            if (!inBlock) continue;
+            if (t.StartsWith("sequenceDiagram")) { sequence = true; continue; }
+            var colon = lines[i].IndexOf(':');
+            if (sequence && colon > 0 && SequenceArrow.IsMatch(lines[i][..colon]))
+                lines[i] = lines[i][..colon] + BareSemicolon.Replace(lines[i][colon..], "#59;");   // idempotent: skips existing #59;
+        }
+        return string.Join('\n', lines);
+    }
+
+    static readonly Regex SequenceArrow = new(@"(-{1,2}>{1,2}|-{1,2}[x)])[+-]?");
+    static readonly Regex BareSemicolon = new(@"(?<!#\w+);");
 
     static string Esc(string? s) => (s ?? "").Replace("\"", "#quot;").Replace("\r", " ").Replace("\n", " ").Replace("<", "#lt;").Replace(">", "#gt;");
 }

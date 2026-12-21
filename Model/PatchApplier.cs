@@ -73,6 +73,8 @@ public static class PatchApplier
                     .GroupBy(c => (c.From, c.To, c.Kind)).SelectMany(g => g.Skip(1)).Select(c => c.Id!);
                 RemoveConnections(m, internalIds.Concat(dupIds).ToHashSet());
                 m.Components.RemoveAll(c => idSet.Contains(c.Id!));
+                foreach (var s in m.Flows.SelectMany(f => f.Steps).Where(s => s.Node != null && idSet.Contains(s.Node)))
+                    s.Node = into.Id;
                 if (m.Components.Any(c => c.Id == into.Id)) throw new PatchException($"component '{into.Id}' already exists");
                 m.Components.Add(into);
                 break;
@@ -158,13 +160,15 @@ public static class PatchApplier
     {
         m.Components.RemoveAll(c => c.Id == id);
         RemoveConnections(m, m.Connections.Where(c => c.From == id || c.To == id).Select(c => c.Id!).ToHashSet());
+        foreach (var f in m.Flows)
+            if (f.Steps.RemoveAll(s => s.Node == id) > 0) f.Stale = true;
     }
 
     static void RemoveConnections(ArchitectureModel m, HashSet<string> ids)
     {
         m.Connections.RemoveAll(c => ids.Contains(c.Id!));
         foreach (var f in m.Flows)
-            if (f.Steps.RemoveAll(s => ids.Contains(s.Conn!)) > 0) f.Stale = true;
+            if (f.Steps.RemoveAll(s => s.Conn != null && ids.Contains(s.Conn)) > 0) f.Stale = true;
     }
 
     static Component FindComponent(ArchitectureModel m, string? id) =>

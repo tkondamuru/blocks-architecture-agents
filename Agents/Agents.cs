@@ -133,6 +133,8 @@ public class FlowAgent(Llm llm, ILogger<FlowAgent> log)
     const string Instructions = """
         Turn the explanation below into an animated flow on this architecture diagram.
         - Each step moves data or a call from one component to another: from and to are component ids from the model, never new ones.
+        - A step that is work inside one component (validate a token, build a response, check a cache entry) uses the same id for from and to.
+          Use this only when the explanation stresses that work; most steps move something between two components.
         - Prefer pairs that already have a connection (either direction). Only use a pair without one when the explanation needs it.
         - If the explanation mentions something the diagram doesn't have as its own component (e.g. a second instance),
           use the closest component and say it in the note (e.g. "instance B").

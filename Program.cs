@@ -14,6 +14,8 @@ builder.Services.AddScoped<ExplainerAgent>();
 builder.Services.AddScoped<AdvisorAgent>();
 builder.Services.AddScoped<FlowAgent>();
 builder.Services.AddScoped<Orchestrator>();
+builder.Services.AddScoped<DeepDiveAgent>();
+builder.Services.AddScoped<DeepDiveService>();
 
 var app = builder.Build();
 
@@ -32,6 +34,11 @@ app.MapStaticAssets();
 app.MapGet("/projects/{id}/model.json", (string id, ProjectStore store) =>
     store.ModelJson(id) is { } json
         ? Results.File(System.Text.Encoding.UTF8.GetBytes(json), "application/json", $"{id}.model.json")
+        : Results.NotFound());
+// Download a project as a Markdown study note (Mermaid diagrams, flows, decisions, Q&A): opens in Obsidian or any editor
+app.MapGet("/projects/{id}/notes.md", (string id, ProjectStore store) =>
+    store.Markdown(id) is { } md
+        ? Results.File(System.Text.Encoding.UTF8.GetBytes(md.Text), "text/markdown; charset=utf-8", md.FileName)
         : Results.NotFound());
 
 app.MapRazorComponents<App>()

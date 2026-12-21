@@ -32,8 +32,9 @@ public static class Validator
         foreach (var b in after.Boundaries)
             if (b.Parent != null && !boundaryIds.Contains(b.Parent)) errors.Add($"Boundary '{b.Id}' has unknown parent '{b.Parent}'.");
         foreach (var f in after.Flows)
-            foreach (var s in f.Steps.Where(s => !connIds.Contains(s.Conn!)))
-                errors.Add($"Flow '{f.Id}' uses missing connection '{s.Conn}'.");
+            foreach (var s in f.Steps)
+                if (s.Conn == null ? !idSet.Contains(s.Node ?? "") : !connIds.Contains(s.Conn))
+                    errors.Add(s.Conn == null ? $"Flow '{f.Id}' uses missing component '{s.Node}'." : $"Flow '{f.Id}' uses missing connection '{s.Conn}'.");
         if (!Vocab.Complexity.Contains(after.Complexity)) errors.Add($"Unknown complexity '{after.Complexity}'.");
 
         // ---- constraints ----

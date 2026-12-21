@@ -3,6 +3,8 @@
 @inject ProjectStore Store
 @inject Orchestrator Orchestrator
 @inject IJSRuntime JS
+@inject DeepDiveService Dives
+@implements IDisposable
 
 <PageTitle>Blocks</PageTitle>
 
@@ -21,7 +23,7 @@
             {
                 <ChatMessage M="m" P="P" Busy="busy" Playing="playing"
                              OnSend="r => Send(r.Text, r.Intent, r.Source)" OnView="View"
-                             OnHighlight="ids => focus = ids" OnPlay="PlayFlow" />
+                             OnHighlight="ids => focus = ids" OnPlay="PlayFlow" OnDeepDive="StartDive" />
             }
             @if (busy) { <div class="msg assistant muted">⏳ @status</div> }
         </div>
@@ -38,11 +40,30 @@
 
     @* ---------------- Canvas ---------------- *@
     <section class="canvas" style="--zoom:@zoom.ToString(System.Globalization.CultureInfo.InvariantCulture)">
+        @if (P.DeepDives.Count > 0)
+        {
+            <nav class="tabs">
+                <button class="@(ActiveDive == null ? "on" : "")" @onclick="() => tab = null">Diagram</button>
+                @foreach (var d in P.DeepDives)
+                {
+                    <button class="@(ActiveDive == d ? "on" : "")" title="@d.Title" @onclick="() => tab = d.Id">
+                        🔍 <span class="ellipsis">@d.Title</span>@(Dives.IsWorking(d) ? " ⏳" : "")
+                    </button>
+                }
+            </nav>
+        }
+        @if (ActiveDive is { } dive)
+        {
+            <DeepDiveView D="dive" P="P" MainBusy="busy" Apply='t => Send(t, "change")'
+                          OnViewRevision="id => { View(id); tab = null; }" OnDeleted="() => tab = null" />
+        }
+        else
+        {
         <header>
             <span class="zoom">
-                <button title="zoom out" @onclick="() => zoom = Math.Max(0.5, zoom - 0.25)">−</button>
+                <button title="zoom out" @onclick="() => zoom = Ui.ZoomOut(zoom)">−</button>
                 <button title="fit" @onclick="() => zoom = 1">@((int)(zoom * 100))%</button>
-                <button title="zoom in" @onclick="() => zoom = Math.Min(4, zoom + 0.25)">+</button>
+                <button title="zoom in" @onclick="() => zoom = Ui.ZoomIn(zoom)">+</button>
             </span>
             <strong>@P.Title</strong>
             <span class="muted">@(P.CurrentRevisionId ?? "no revision") · @P.Model.Complexity</span>
@@ -54,11 +75,17 @@
             <p class="muted placeholder">The diagram appears here. Start in the chat, lock what already exists with 🧱, or try 📁 → Load sample.</p>
         }
         <MermaidView Text="@CanvasText" Class="main" OnNodeClick="OnNodeClick" />
-        @if (playNote != null) { <div class="step-note">@playNote</div> }
+        @if (playNote != null)
+        {
+            <div class="step-note">@playNote
+                @if (StepEnds.from != null) { <span class="step-key"><i class="src"></i>sends <i class="dst"></i>receives</span> }
+            </div>
+        }
         <footer class="legend muted">
             <span class="sw added"></span>added <span class="sw changed"></span>changed <span class="sw locked"></span>locked
             · click a component to ask about it
         </footer>
+        }
     </section>
 
     @* ---------------- Sidebar ---------------- *@
@@ -136,6 +163,8 @@
     double zoom = 1;
     bool busy, playing;
     string? selected, openFlow, activeLink, playNote, drawer;   // drawer: "projects" | "blocks" | null
+    string? tab;                                                 // deep-dive id shown in the canvas, null = the diagram
+    DeepDive? ActiveDive => P.DeepDives.FirstOrDefault(d => d.Id == tab);
     int? playStep;
     List<string>? focus;
     Flow? playFlow;
@@ -149,8 +178,19 @@
         Focus = focus?.ToHashSet(),
         Flow = playFlow,
         ActiveLink = activeLink,
+        ActiveReverse = Step?.Reverse == true,
+        StepFrom = StepEnds.from,
+        StepTo = StepEnds.to,
+        ActiveNode = Step?.Node,
         Selected = selected,
     });
+
+    FlowStep? Step => playFlow != null && playStep is { } i && i < playFlow.Steps.Count ? playFlow.Steps[i] : null;
+
+    /// Sender and receiver of the step on screen (a reverse step walks its link against the arrow).
+    (string? from, string? to) StepEnds => P.Model.Connections.FirstOrDefault(c => c.Id == Step?.Conn) is { } c
+        ? Step!.Reverse ? (c.To, c.From) : (c.From, c.To)
+        : (null, null);
 
     static bool HasContent(ChatEntry m) =>
         m.Role == "user" || m.Text != "" || m.Bullets.Count > 0 || m.Errors.Count > 0 || m.Diagram != null || m.Options.Count > 0;
@@ -167,10 +207,10 @@
     }
 
     /// <param name="intent">Set to skip the Router (buttons, re-send).</param>
-    async Task Send(string text, string? intent = null, string? source = null)
+    async Task<ChatEntry?> Send(string text, string? intent = null, string? source = null)
     {
         text = text.Trim();
-        if (text.Length == 0 || busy) return;
+        if (text.Length == 0 || busy) return null;
         input = "";
         busy = true;
         var about = selected;
@@ -183,7 +223,21 @@
         selected = null;
         focus = reply.RevisionId == null && reply.Focus.Count > 0 ? reply.Focus : null;  // questions: highlight; changes: show diff
         if (reply.FlowId != null) openFlow = reply.FlowId;
+        StateHasChanged();   // needed when a child (deep-dive "Apply") called Send: its event only redraws the child
+        return reply;
     }
+
+    /// New tab from a chat answer; the agent writes the opening in the background (the tab shows ⏳).
+    void StartDive(int replyIndex)
+    {
+        var d = Dives.Start(replyIndex);
+        tab = d.Id;
+        _ = Dives.OpenAsync(d);
+    }
+
+    protected override void OnInitialized() => Dives.Changed += OnDivesChanged;
+    void OnDivesChanged() => _ = InvokeAsync(StateHasChanged);
+    public void Dispose() => Dives.Changed -= OnDivesChanged;
 
     void Toggle(string which) => drawer = drawer == which ? null : which;
 
@@ -203,12 +257,13 @@
     /// Highlight one step and keep it (and the open steps list) until Clear highlight.
     void ShowStep(Flow flow, int i)
     {
-        var conn = P.Model.Connections.FirstOrDefault(c => c.Id == flow.Steps[i].Conn);
-        if (conn == null) return;
+        var step = flow.Steps[i];
+        var conn = P.Model.Connections.FirstOrDefault(c => c.Id == step.Conn);
+        if (conn == null && !P.Model.Components.Any(c => c.Id == step.Node)) return;
         playFlow = flow;
         playStep = i;
-        activeLink = conn.Id;
-        focus = [conn.From!, conn.To!];
+        activeLink = conn?.Id;
+        focus = conn != null ? [conn.From!, conn.To!] : [step.Node!];
         playNote = $"{i + 1}/{flow.Steps.Count}. {Ui.StepTitle(P.Model, flow.Steps[i])}" + (flow.Steps[i].Note is { Length: > 0 } n ? $": {n}" : "");
     }
 
@@ -240,6 +295,7 @@
         selected = null;
         input = "";
         openFlow = null;
+        tab = null;
         ClearHighlight();
     }
 }

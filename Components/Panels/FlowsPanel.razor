@@ -13,8 +13,16 @@
             <span class="spacer"></span>
             <button class="link" title="Play" disabled="@Playing" @onclick="() => OnPlay.InvokeAsync(f)">▶</button>
             <button class="link" title="Delete (as a new revision; earlier revisions keep it)" disabled="@(Busy || Playing)"
-                    @onclick="() => Delete(f.Id!)">🗑</button>
+                    @onclick="() => confirmDelete = f.Id">🗑</button>
         </div>
+        @if (confirmDelete == f.Id)
+        {
+            <div class="warn small">
+                Delete flow “@f.Name”? It's saved as a new revision; earlier revisions keep it.
+                <button @onclick="() => Delete(f.Id!)">Delete</button>
+                <button @onclick="() => confirmDelete = null">Keep</button>
+            </div>
+        }
         @if (open)
         {
             <ol class="steps">
@@ -44,8 +52,11 @@
     [Parameter] public EventCallback<(Flow, int)> OnShowStep { get; set; }
     [Parameter] public EventCallback OnChanged { get; set; }
 
+    string? confirmDelete;
+
     async Task Delete(string flowId)
     {
+        confirmDelete = null;
         Store.RemoveFlow(flowId);
         await OnChanged.InvokeAsync();   // new revision: the canvas redraws
     }

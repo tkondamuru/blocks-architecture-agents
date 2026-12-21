@@ -82,14 +82,16 @@ Stack: .NET 10 Blazor Server · Microsoft.Extensions.AI · Azure AI Foundry (Ope
 | Save | `ProjectStore` (code) | New revision with parent link + diff → revision history, branching from any revision. |
 | Explain | **Explainer** (`gpt-5.4-mini`, fast) | Short annotation only. It picks *which components to show*; code draws them. |
 | Flow | **Flow agent** (`gpt-5.4-mini`) | Turns an Explainer answer into ordered from→to steps with notes. Code reuses an existing link (same or reverse direction) and draws a new one only when two components have none. Saved as a revision. |
+| Deep dive | **Deep-dive agent** (`gpt-5`) | Q&A cards on one topic in its own tab: your question reframed, a short answer, suggested next questions, "go deeper" on demand. Never patches; "Apply" drafts a change request you edit and send. |
 
-### Why five agents
+### Why six agents
 
 - **Router**: tiny classifier: question, advise, flow or change. Keeps the slow model off the clarification path.
 - **Architect**: slow, careful, writes structure. Never talks prose to the user.
 - **Explainer**: fast, brief, visual. Also answers clarifying questions ("why is X here?") without changing anything.
 - **Advisor**: same model as the Architect, different job: compare choices honestly. No patch ability, so asking for options can never change the diagram.
 - **Flow agent**: the Architect no longer writes flows (they were thin). The Explainer explains well, so the flow is built *from* its answer.
+- **Deep-dive agent**: the Explainer stays brief; long, focused discussion happens in its own tab, and only reaches the diagram through a change request you approve.
 - If the Router guesses "change" but the Architect returns no patches, the turn falls back to Explainer-only.
 - Every reply shows which agent answered (`→ Explainer`, `→ Advisor (you)`…). Wrong one? **re-send as…** sends the same message to another agent, skipping the Router.
 
@@ -112,6 +114,56 @@ Sidebar  FLOWS                                          ▼
 - ⚠ stale: a later change removed a link the flow used or pointed it elsewhere. Rebuild it from a new explanation, or delete it.
 - The Architect never writes flows (any `setFlow` it sends is dropped).
 
+## Deep dives
+
+The Explainer is brief on purpose. To learn one topic at your own pace, click **🔍 deep dive** under an Explainer or Advisor answer.
+A dive is a stack of Q&A cards: ask in your own words, and each question comes back reframed, with a short answer.
+
+```
+ [ Diagram ] [ 🔍 Cosmos DB for messages ]          tabs above the canvas
+ ┌─────────────────────────────────────────────────┐
+ │ 🔍 Cosmos DB for messages  ✎       💲 $0.07  🗑  │
+ │ Started at r11 ▸ · main diagram now at r12 ▸    │  ▸ shows that revision's diagram inline
+ │ Azure-based chat app with … backed by …         │  one-line summary (opening)
+ │ ┌ Q1 Why do we store chat messages in Cosmos DB? │  your question, reframed
+ │ │  • … 3-6 bullets, ≤1 small diagram or table    │  short answer
+ │ │  go deeper ▸                         $0.02     │  long answer to this card only
+ │ └ Q2 … you asked: "so cosmos is better bc scale?"│
+ │    Next: [What breaks with a hot partition?] […] │  suggested questions: one click asks
+ │ ↪ Sent to the main diagram: "…"  view r12        │
+ │ [ ask… ]     ↪ Apply to main diagram       Ask   │
+ └─────────────────────────────────────────────────┘
+```
+
+- **Deep-dive agent** (`gpt-5`, deployment role `DeepDive`), structured output: `question` (reframed), `answer` (short Markdown), `next` (2-3 questions).
+  **go deeper ▸** is a separate call for that card's question (250-600 words, headings, tables, diagrams).
+- Mermaid teaching diagrams may show things the main diagram doesn't (partitions, RU/s). A diagram that doesn't parse shows its code instead.
+- It sees the latest diagram, constraints, the answer it branched from and the dive so far (the last 12 turns in full; older ones as their questions only).
+- **It never changes the diagram.** ↪ Apply to main diagram drafts one change request (mini). You edit it, then **Send to Architect**
+  runs it through the main chat as a normal change. The dive records the revision it made.
+- The tab keeps where it started (rN) and shows where the design is now, so it reads as "initial design → what it became".
+- ✎ rename, 🗑 delete (with confirmation; it can't be restored). Its cost counts in the project total.
+- In the Markdown export each dive is a section of numbered Q/A pairs (with your own words and any "deeper" text).
+
+## Markdown export (study notes)
+
+📁 → **⤓ Markdown** downloads `<project title>.md`, a note that reads in Obsidian, on GitHub, or in any Markdown editor:
+
+```
+---  properties (title, description, revision, complexity, cost)  ---
+# Title  > description
+## Diagram            Mermaid (plain look, so every viewer renders it)
+## Components         table, 🔒 = existing
+## Connections        table
+## Constraints        active ones
+## Flows              per flow: mini diagram + numbered steps (⚠ stale marked)
+## Decisions          revision chain up to the one on screen, with ⚖ trade-offs
+## Questions and answers   Explainer answers + Advisor option tables with ★
+## Deep dives          each dive: start revision, Q&A, answers, what was applied
+```
+
+Drop it into an Obsidian vault folder as is. No plugin; Blocks never talks to Obsidian.
+
 ## Constraints
 
 | Kind | Example | Enforced by |
@@ -133,6 +185,7 @@ ArchitectureModel
 ├─ boundaries[]  id, name, kind (container|network|region|trust-zone|team), parent
 ├─ flows[]       id, name, stale, steps[{conn, note, reverse}]   ← Flows panel
 └─ complexity    simple | balanced | scalable
+Project.deepDives[]  id, title, startRevisionId, origin, summary, messages[{role: user|assistant|applied, question, text, deeper, next, revisionId, calls}]
 ```
 
 Patch ops: `addComponent`, `updateComponent`, `removeComponent`, `mergeComponents`, `connect`, `disconnect`,
@@ -146,10 +199,13 @@ Patch ops: `addComponent`, `updateComponent`, `removeComponent`, `mergeComponent
 | `Model/PatchApplier.cs` | Patch ops + diff |
 | `Model/Validator.cs` | Integrity + constraint checks |
 | `Model/MermaidRenderer.cs` | Model → Mermaid (canvas, mini diagrams, flow steps, highlights) |
+| `Model/MarkdownExport.cs` | Project → Markdown study note (📁 → ⤓ Markdown, `/projects/{id}/notes.md`) |
 | `Agents/Agents.cs` | Foundry clients per role, shared context, Router, Architect, Advisor, Flow and Explainer prompts |
+| `Agents/DeepDive.cs` | Deep-dive agent (gpt-5 tutor, Markdown + Mermaid) + service that runs a dive and drafts "apply" requests |
+| `Components/MarkdownView.razor` | Agent Markdown → HTML (Markdig, raw HTML off) with ```mermaid blocks drawn as diagrams |
 | `Agents/Orchestrator.cs` | The turn loop above + `ProjectStore` (one JSON file per project) |
 | `Components/Pages/Home.razor` | Layout, sending, canvas highlight + flow playback |
-| `Components/Panels/*.razor` | ChatMessage (incl. "→ agent" route + re-send), FlowsPanel, ConstraintsPanel, ProjectsDrawer, BlocksDrawer |
+| `Components/Panels/*.razor` | ChatMessage (incl. "→ agent" route + re-send), DeepDiveView, FlowsPanel, ConstraintsPanel, ProjectsDrawer, BlocksDrawer |
 | `Components/Ui.cs` | Small display helpers (names, $, step titles, route → agent label) |
 | `wwwroot/js/diagram.js` | The only JS: render Mermaid, report node clicks |
 
@@ -160,7 +216,7 @@ Patch ops: `addComponent`, `updateComponent`, `removeComponent`, `mergeComponent
 ```json
 "Foundry": {
   "Endpoint": "https://<resource>.openai.azure.com/openai/v1/",
-  "Deployments": { "Architect": "gpt-5", "Advisor": "gpt-5", "Explainer": "gpt-5.4-mini", "Router": "gpt-5.4-mini", "Flow": "gpt-5.4-mini" }
+  "Deployments": { "Architect": "gpt-5", "Advisor": "gpt-5", "Explainer": "gpt-5.4-mini", "Router": "gpt-5.4-mini", "Flow": "gpt-5.4-mini", "DeepDive": "gpt-5" }
 }
 ```
 

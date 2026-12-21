@@ -10,8 +10,16 @@
         @if (c.MatchTech != null) { <span class="muted"> ~@c.MatchTech</span> }
         <span class="spacer"></span>
         @if (c.Status == "pending") { <button class="link" title="accept" @onclick="() => Changed(() => Store.AcceptConstraint(c.Id))">✓</button> }
-        <button class="link" title="remove" @onclick="() => Changed(() => Store.RemoveConstraint(c.Id))">✕</button>
+        <button class="link" title="remove" @onclick="() => confirmRemove = c.Id">✕</button>
     </div>
+    @if (confirmRemove == c.Id)
+    {
+        <div class="warn small">
+            Remove this constraint? The agents stop respecting it from the next change.
+            <button @onclick="() => Changed(() => { Store.RemoveConstraint(c.Id); confirmRemove = null; })">Remove</button>
+            <button @onclick="() => confirmRemove = null">Keep</button>
+        </div>
+    }
 }
 <div class="add-constraint">
     <select @bind="newKind">@foreach (var k in Vocab.ConstraintKinds) { <option>@k</option> }</select>
@@ -36,6 +44,7 @@
     [Parameter, EditorRequired] public Project P { get; set; } = default!;
     [Parameter] public EventCallback OnChanged { get; set; }   // locks change how the canvas draws
 
+    string? confirmRemove;
     string newKind = "existing", newText = "", newMatch = "", newComponent = "";
 
     Task Changed(Action action)

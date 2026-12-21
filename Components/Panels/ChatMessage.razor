@@ -54,7 +54,7 @@
             </table>
         </details>
     }
-    @if (M.Role == "assistant" && (M.RevisionId != null || M.Focus.Count > 0 || IsExplanation))
+    @if (M.Role == "assistant" && (M.RevisionId != null || M.Focus.Count > 0 || IsExplanation || M.Options.Count > 0))
     {
         var flow = P.Model.Flows.FirstOrDefault(f => f.Id == M.FlowId);
         <div class="msg-actions">
@@ -65,6 +65,11 @@
             {
                 <button class="link" disabled="@Busy" title="Flow agent (mini) turns this answer into numbered steps on the diagram"
                         @onclick="BuildFlow">🎞 build flow</button>
+            }
+            @if (IsExplanation || M.Options.Count > 0)
+            {
+                <button class="link" title="Open a tab to discuss this topic in depth with the Deep-dive agent (gpt-5); the diagram doesn't change"
+                        @onclick="() => OnDeepDive.InvokeAsync(Index)">🔍 deep dive</button>
             }
         </div>
     }
@@ -81,6 +86,7 @@
     [Parameter] public EventCallback<string> OnView { get; set; }
     [Parameter] public EventCallback<List<string>> OnHighlight { get; set; }
     [Parameter] public EventCallback<Flow> OnPlay { get; set; }
+    [Parameter] public EventCallback<int> OnDeepDive { get; set; }
 
     int Index => P.Messages.IndexOf(M);
 

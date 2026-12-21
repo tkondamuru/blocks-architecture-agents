@@ -77,6 +77,7 @@ public class Flow
 public class FlowStep
 {
     [Description("Connection id")] public string? Conn { get; set; }
+    public string? Node { get; set; }                  // instead of Conn: work done inside one component (validate, transform, cache)
     public string? Note { get; set; }
     public bool Reverse { get; set; }                  // data moves against the link's arrow (e.g. a reply)
 }
@@ -146,7 +147,7 @@ public class FlowDraft
 public class FlowDraftStep
 {
     [Description("Component id the data leaves")] public string From { get; set; } = "";
-    [Description("Component id the data arrives at")] public string To { get; set; } = "";
+    [Description("Component id the data arrives at; the same as From when the step is work inside one component")] public string To { get; set; } = "";
     [Description("What moves and why, at most 20 words, e.g. 'POST /messages {to, text}; saved with id'")] public string Note { get; set; } = "";
     [Description("1-3 word link label, used only if the diagram has no link between these two components")] public string? Label { get; set; }
 }
@@ -214,6 +215,46 @@ public class AdviceOption
     public string Request { get; set; } = "";
 }
 
+/// A side discussion on one topic, branched from a chat answer. It never changes the diagram itself;
+/// "apply to main diagram" sends a change request through the normal chat and records the revision here.
+public class DeepDive
+{
+    public string Id { get; set; } = "";
+    public string Title { get; set; } = "";
+    public DateTime CreatedAt { get; set; } = DateTime.Now;
+    public string? StartRevisionId { get; set; }      // the main diagram when the dive began
+    public string Origin { get; set; } = "";          // the question + answer it branched from
+    public string? Summary { get; set; }              // one line about the whole system, written with the opening
+    public List<DeepDiveEntry> Messages { get; set; } = [];
+    [JsonIgnore] public decimal Cost => Messages.Sum(m => m.Calls.Sum(c => c.Cost));
+}
+
+public class DeepDiveEntry
+{
+    public string Role { get; set; } = "user";        // user | assistant | applied | note (your own Markdown, sent to the agent as context)
+    public string Text { get; set; } = "";            // assistant: Markdown (the short answer), may contain ```mermaid blocks
+    public string? Question { get; set; }             // assistant, Q&A mode: your question, reframed (null = older long-form answer)
+    public string? Deeper { get; set; }               // assistant: the "go deeper" expansion, Markdown
+    public List<string> Next { get; set; } = [];      // assistant: suggested follow-up questions
+    public string? RevisionId { get; set; }           // applied: the main-diagram revision it produced
+    public List<ApiCall> Calls { get; set; } = [];
+}
+
+/// Deep-dive agent output in Q&A mode.
+public class QaAnswer
+{
+    [Description("The user's message rewritten as one clear, specific question, in their voice, at most 25 words; keeps what they asked for (draw, compare, estimate)")]
+    public string Question { get; set; } = "";
+    [Description("Short Markdown answer: 3-6 bullets or at most 150 words; at most one small mermaid block or table; no headings")]
+    public string Answer { get; set; } = "";
+    [Description("2-3 questions the user would ask next, in their voice, each at most 12 words; never questions to the user")]
+    public List<string> Next { get; set; } = [];
+    [Description("Opening only: the topic in at most 6 words; otherwise null")]
+    public string? Title { get; set; }
+    [Description("Opening only: one sentence describing the whole system; otherwise null")]
+    public string? Summary { get; set; }
+}
+
 /// One model call: tokens as reported by the API, cost estimated from Foundry:Prices (USD per 1M tokens).
 public class ApiCall
 {
@@ -238,10 +279,12 @@ public class Project
     public string? Name { get; set; }                  // set by you in the Projects drawer; overrides the diagram name
     public string? Description { get; set; }           // 1-2 sentences, written by the Explainer after the first design; editable
     public List<ApiCall> OtherCalls { get; set; } = []; // model calls not tied to a chat reply (description regenerate)
+    public List<DeepDive> DeepDives { get; set; } = [];
 
     [JsonIgnore] public Revision? Current => Revisions.FirstOrDefault(r => r.Id == CurrentRevisionId);
     [JsonIgnore] public ArchitectureModel Model => Current?.Model ?? new ArchitectureModel();
-    [JsonIgnore] public IEnumerable<ApiCall> Calls => Messages.SelectMany(m => m.Calls).Concat(OtherCalls);
+    [JsonIgnore] public IEnumerable<ApiCall> Calls => Messages.SelectMany(m => m.Calls).Concat(OtherCalls)
+        .Concat(DeepDives.SelectMany(d => d.Messages.SelectMany(m => m.Calls)));
     [JsonIgnore] public decimal Cost => Calls.Sum(c => c.Cost);
 
     /// Your name, else the diagram name, else the first request, else "New project".

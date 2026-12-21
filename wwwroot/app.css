@@ -1,4 +1,4 @@
-h1:focus {
+﻿h1:focus {
     outline: none;
 }
 
@@ -156,3 +156,67 @@ table.blocks tr.locked td:first-child { color: #888; }
 /* Which agent answered a reply, and "re-send as" to correct the Router */
 .route { display: flex; align-items: center; gap: 6px; font-size: 11px; color: #667; margin-bottom: 4px; }
 .route select { font-size: 11px; padding: 0 2px; border: 1px solid #ddd; border-radius: 4px; background: #fff; color: #667; }
+
+/* deep-dive tabs: a side discussion per topic, shown in place of the diagram */
+.tabs { display: flex; gap: 2px; padding: 6px 8px 0; border-bottom: 1px solid #e3e3e3; background: #f4f5f7; overflow-x: auto; flex-shrink: 0; }
+.tabs button { border: 1px solid #ddd; border-bottom: none; border-radius: 6px 6px 0 0; background: #eceef1; padding: 4px 10px; max-width: 220px; display: inline-flex; gap: 4px; white-space: nowrap; }
+.tabs button.on { background: #fff; font-weight: 600; position: relative; top: 1px; }
+.tabs .ellipsis { overflow: hidden; text-overflow: ellipsis; }
+.dive { display: flex; flex-direction: column; flex: 1; min-height: 0; }
+.dive-head { display: flex; align-items: center; gap: 8px; padding: 8px 14px; border-bottom: 1px solid #eee; }
+.dive-title-edit { flex: 1; min-width: 200px; }
+.dive-confirm, .dive-revs { padding: 4px 14px; }
+.dive-revs { border-bottom: 1px solid #eee; }
+.dive-rev { margin: 6px 0; padding: 6px; border: 1px dashed #ccc; border-radius: 6px; max-height: 45vh; overflow: auto; }
+.dive-messages { flex: 1; overflow: auto; padding: 14px 18px; display: flex; flex-direction: column; gap: 12px; }
+.dive-origin pre { white-space: pre-wrap; font-size: 12px; background: #f6f6f6; padding: 6px; border-radius: 6px; }
+.dive-answer { max-width: 900px; }
+.dive-applied { background: #eef6ee; border: 1px solid #b9dcb9; border-radius: 6px; padding: 6px 10px; }
+.dive-draft { display: flex; flex-direction: column; gap: 4px; padding: 6px; background: #fff8e6; border: 1px solid #f0d98a; border-radius: 6px; }
+.dive-buttons { display: flex; align-items: center; gap: 8px; }
+.mermaid-host.dive { margin: 8px 0; overflow-x: auto; }
+.mermaid-host.dive svg { max-width: 100%; height: auto; }
+.qa .mermaid-host.dive svg { min-width: 560px; }   /* narrow column: scroll sideways rather than shrink unreadably */
+.md h3 { margin: 14px 0 6px; font-size: 16px; }
+.md h4 { margin: 10px 0 4px; font-size: 14px; }
+.md p { margin: 6px 0; }
+.md ul, .md ol { margin: 4px 0; padding-left: 22px; }
+.md table { border-collapse: collapse; margin: 8px 0; font-size: 13px; }
+.md th, .md td { border: 1px solid #ddd; padding: 4px 8px; text-align: left; vertical-align: top; }
+.md th { background: #f4f5f7; }
+.md code { background: #f3f3f3; padding: 0 3px; border-radius: 3px; font-size: 12.5px; }
+.md pre { background: #f6f6f6; padding: 8px; border-radius: 6px; overflow-x: auto; }
+.md pre code { background: none; padding: 0; }
+.md blockquote { margin: 6px 0; padding-left: 10px; border-left: 3px solid #ccc; color: #555; }
+
+/* deep-dive Q&A cards */
+.dive-summary { font-style: italic; color: #555; }
+.qa { border: 1px solid #e3e3e3; border-radius: 10px; padding: 10px 14px; max-width: 900px; background: #fff; }
+.qa-q { font-weight: 600; font-size: 15px; }
+.qa-n { display: inline-block; min-width: 26px; margin-right: 4px; padding: 0 6px; border-radius: 10px; background: #1f6feb; color: #fff; font-size: 12px; text-align: center; }
+.qa-asked { margin: 2px 0 0 34px; }
+.qa-a { margin: 6px 0 0 34px; }
+.qa-deeper { margin: 6px 0 0 34px; padding: 6px 10px; border-left: 3px solid #c9d7f2; background: #f8faff; border-radius: 4px; }
+.qa-deeper summary { color: #1f6feb; cursor: pointer; }
+.qa-foot { display: flex; align-items: center; gap: 8px; margin: 6px 0 0 34px; }
+.qa-next { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 8px 0 0 34px; }
+.qa-next button { border: 1px solid #c9d7f2; background: #f2f6ff; color: #1f4fae; border-radius: 14px; padding: 3px 10px; font-size: 12.5px; cursor: pointer; }
+.qa-next button:disabled { opacity: .5; cursor: default; }
+
+/* flow playback: the active link's dashes run the way the data goes (MermaidRenderer sets dasharray 10 6) */
+@keyframes blocks-flow { to { stroke-dashoffset: -16; } }
+@keyframes blocks-flow-rev { to { stroke-dashoffset: 16; } }
+.step-key { margin-left: .75rem; font-size: .8em; opacity: .9; white-space: nowrap; }
+.step-key i { display: inline-block; width: .8em; height: .8em; border-radius: 50%; margin: 0 .25em 0 .5em; vertical-align: -1px; }
+.step-key i.src { background: #dcf5dc; border: 2px solid #2e8b57; }
+.step-key i.dst { background: #ffe5d0; border: 2px solid #e8590c; }
+
+/* deep-dive notes: your own Markdown between questions */
+.dive-note { margin: 6px 0 10px; padding: 8px 12px; background: #fffbea; border: 1px solid #f0d98c; border-left: 4px solid #e0b100; border-radius: 6px; }
+.dive-note-head { display: flex; align-items: center; gap: 6px; color: #8a6d00; font-weight: 600; margin-bottom: 2px; }
+.dive-note.editing textarea { width: 100%; box-sizing: border-box; font: inherit; }
+.dive-note .dive-buttons { display: flex; align-items: center; gap: 8px; margin-top: 4px; }
+.note-preview { margin-top: 6px; padding-top: 6px; border-top: 1px dashed #e6d08a; }
+.note-slot { height: 14px; margin: 2px 0; text-align: center; opacity: 0; transition: opacity .15s; }
+.note-slot:hover, .note-slot:focus-within, .dive-messages .note-slot:last-child { opacity: 1; }
+.note-slot button { padding: 0 6px; }

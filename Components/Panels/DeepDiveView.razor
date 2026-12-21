@@ -1,0 +1,340 @@
+@* One deep-dive tab: Q&A cards on one topic (your question reframed, a short answer, "go deeper", suggested next questions),
+   and "Apply to main diagram", which drafts a change request you edit and then send through the main chat. *@
+@implements IDisposable
+@inject DeepDiveService Dives
+@inject IJSRuntime JS
+
+<div class="dive">
+    <div class="dive-head">
+        @if (editing)
+        {
+            <input class="dive-title-edit" @bind="titleDraft" @onkeydown="TitleKey" />
+            <button @onclick="SaveTitle">Save</button>
+            <button class="link" @onclick="() => editing = false">Cancel</button>
+        }
+        else
+        {
+            <strong>🔍 @D.Title</strong>
+            <button class="link" title="Rename" @onclick="StartEdit">✎</button>
+        }
+        <span class="spacer"></span>
+        <span class="muted small" title="Every model call in this deep dive (estimate)">💲 @Ui.Usd(D.Cost)</span>
+        <button class="link" title="Delete this deep dive" disabled="@Working" @onclick="() => confirmDelete = true">🗑</button>
+    </div>
+    @if (confirmDelete)
+    {
+        <div class="warn small dive-confirm">
+            Delete deep dive “@D.Title”? Its conversation is removed from the project and can't be restored.
+            <button @onclick="Delete">Delete</button>
+            <button @onclick="() => confirmDelete = false">Keep</button>
+        </div>
+    }
+    <div class="dive-revs small">
+        <span class="muted">Started at&nbsp;</span>
+        @if (D.StartRevisionId != null)
+        {
+            <button class="link" title="Show this revision's diagram here" @onclick="() => Toggle(D.StartRevisionId)">@D.StartRevisionId @(shown == D.StartRevisionId ? "▾" : "▸")</button>
+        }
+        else { <span>no diagram</span> }
+        @if (Latest != null && Latest.Id != D.StartRevisionId)
+        {
+            <span class="muted">&nbsp;· main diagram now at&nbsp;</span>
+            <button class="link" title="Show this revision's diagram here" @onclick="() => Toggle(Latest.Id)">@Latest.Id @(shown == Latest.Id ? "▾" : "▸")</button>
+        }
+        <span class="muted">&nbsp;· @D.CreatedAt.ToString("MMM d HH:mm")</span>
+        @if (shown != null && P.Revisions.FirstOrDefault(r => r.Id == shown) is { } rev)
+        {
+            <div class="dive-rev">
+                <div class="muted">@rev.Id: @rev.Trigger <button class="link" @onclick="() => OnViewRevision.InvokeAsync(rev.Id)">open on the canvas</button></div>
+                <MermaidView Text="@MermaidRenderer.Render(rev.Model, new RenderOptions { Locked = P.LockedIds() })" Class="mini" />
+            </div>
+        }
+    </div>
+
+    <div class="dive-messages" @ref="messagesEl">
+        <details class="dive-origin">
+            <summary class="muted small">branched from this chat answer</summary>
+            <pre>@D.Origin</pre>
+        </details>
+        @if (D.Summary != null) { <div class="dive-summary">@D.Summary</div> }
+        @for (var i = 0; i < D.Messages.Count; i++)
+        {
+            var m = D.Messages[i];
+            var asked = i > 0 && D.Messages[i - 1].Role == "user" ? D.Messages[i - 1].Text : null;
+            @if (m.Role == "user")
+            {
+                // shown inside the card that answers it; on its own only while waiting (or for older long-form answers)
+                if (i + 1 >= D.Messages.Count || D.Messages[i + 1].Question == null) { <div class="msg user">@m.Text</div> }
+            }
+            else if (m.Role == "assistant" && m.Question != null)
+            {
+                var n = D.Messages.Take(i + 1).Count(x => x.Question != null);
+                var card = m;
+                <div class="qa">
+                    <div class="qa-q"><span class="qa-n">Q@(n)</span> @m.Question</div>
+                    @if (asked != null && !string.Equals(asked.Trim(), m.Question.Trim(), StringComparison.OrdinalIgnoreCase))
+                    {
+                        <div class="muted small qa-asked">you asked: “@asked”</div>
+                    }
+                    <div class="qa-a"><MarkdownView Text="@m.Text" /></div>
+                    @if (m.Deeper != null)
+                    {
+                        <details class="qa-deeper" open>
+                            <summary class="small">deeper</summary>
+                            <MarkdownView Text="@m.Deeper" />
+                        </details>
+                    }
+                    <div class="qa-foot small">
+                        @if (m.Deeper == null)
+                        {
+                            <button class="link" disabled="@Working" title="A longer answer to this question only (gpt-5)"
+                                    @onclick="() => Dives.DeeperAsync(D, card)">go deeper ▸</button>
+                        }
+                        <span class="spacer"></span>
+                        @if (m.Calls.Count > 0)
+                        {
+                            <span class="muted" title="@string.Join("\n", m.Calls.Select(c => $"{c.Agent} ({c.Deployment}): in {c.InputTokens:N0}, out {c.OutputTokens:N0}, {c.Seconds}s"))">
+                                💲 @Ui.Usd(m.Calls.Sum(c => c.Cost)) · @m.Calls.Sum(c => c.Seconds)s
+                            </span>
+                        }
+                        <button class="link" title="Delete this question and its answer" disabled="@Working" @onclick="() => confirmEntry = card">🗑</button>
+                    </div>
+                    @if (confirmEntry == card) { @ConfirmEntryBox(card, $"Q{n} (question and answer)") }
+                    @if (m.Next.Count > 0 && m == D.Messages.LastOrDefault(x => x.Question != null))
+                    {
+                        <div class="qa-next">
+                            <span class="muted small">Next:</span>
+                            @foreach (var q in m.Next)
+                            {
+                                <button disabled="@Working" @onclick="() => AskText(q)">@q</button>
+                            }
+                        </div>
+                    }
+                </div>
+            }
+            else if (m.Role == "note")
+            {
+                var note = m;
+                if (editNote == note) { @NoteEditor() }
+                else
+                {
+                    <div class="dive-note">
+                        <div class="dive-note-head small">
+                            <span>📝 your note</span>
+                            <span class="spacer"></span>
+                            <button class="link" title="Edit this note" disabled="@Working" @onclick="() => StartEditNote(note)">✎</button>
+                            <button class="link" title="Delete this note" disabled="@Working" @onclick="() => confirmNote = note">🗑</button>
+                        </div>
+                        <MarkdownView Text="@m.Text" />
+                        @if (confirmNote == note)
+                        {
+                            <div class="warn small dive-confirm">
+                                Delete this note? The agent stops seeing it. This can't be undone.
+                                <button @onclick="() => { Dives.DeleteNote(D, note); confirmNote = null; }">Delete</button>
+                                <button @onclick="() => confirmNote = null">Keep</button>
+                            </div>
+                        }
+                    </div>
+                }
+            }
+            else if (m.Role == "applied")
+            {
+                <div class="dive-applied small">
+                    ↪ Sent to the main diagram: “@m.Text”
+                    @if (m.RevisionId != null) { <button class="link" @onclick="() => OnViewRevision.InvokeAsync(m.RevisionId)">view @m.RevisionId</button> }
+                    else { <span class="muted">(no revision: see the chat reply)</span> }
+                </div>
+            }
+            else
+            {
+                var entry = m;
+                <div class="dive-answer">
+                    <MarkdownView Text="@m.Text" />
+                    <div class="qa-foot small">
+                        @if (m.Calls.Count > 0)
+                        {
+                            <span class="muted" title="@string.Join("\n", m.Calls.Select(c => $"{c.Agent} ({c.Deployment}): in {c.InputTokens:N0}, out {c.OutputTokens:N0}, {c.Seconds}s"))">
+                                💲 @Ui.Usd(m.Calls.Sum(c => c.Cost)) · @m.Calls.Sum(c => c.Seconds)s
+                            </span>
+                        }
+                        <span class="spacer"></span>
+                        <button class="link" title="Delete this answer and the question before it" disabled="@Working" @onclick="() => confirmEntry = entry">🗑</button>
+                    </div>
+                    @if (confirmEntry == entry) { @ConfirmEntryBox(entry, "this answer and its question") }
+                </div>
+            }
+            @if (m.Role != "user") { @NoteSlot(i + 1) }
+        }
+        @if (Working) { <div class="msg assistant muted">⏳ Deep-dive agent is thinking… (gpt-5: a short answer takes ~15-30 s, go deeper longer)</div> }
+    </div>
+
+    <div class="composer">
+        @if (draft != null)
+        {
+            <div class="dive-draft">
+                <div class="small muted">Change request for the Architect (edit it, then send; it runs in the main chat):</div>
+                <textarea rows="3" @bind="draft" @bind:event="oninput"></textarea>
+                <div>
+                    <button disabled="@(MainBusy || string.IsNullOrWhiteSpace(draft))" @onclick="SendDraft">Send to Architect</button>
+                    <button class="link" @onclick="() => draft = null">Cancel</button>
+                    @if (draftNote != null) { <span class="muted small">@draftNote</span> }
+                </div>
+            </div>
+        }
+        <textarea rows="3" @bind="input" @bind:event="oninput" @onkeydown="OnKey" disabled="@Working"
+                  placeholder="Ask anything about this topic… (Ctrl+Enter to send)"></textarea>
+        <div class="dive-buttons">
+            <button class="link" disabled="@(Working || drafting || MainBusy || D.Messages.Count == 0)"
+                    title="Drafts one change request from this discussion; you review it before anything changes"
+                    @onclick="DraftChange">@(drafting ? "⏳ drafting…" : "↪ Apply to main diagram")</button>
+            <span class="spacer"></span>
+            <button class="link" disabled="@(Working || string.IsNullOrWhiteSpace(input))"
+                    title="Keep this text as your own note at the end (Markdown; no model call, the agent reads it with later questions)"
+                    @onclick="AddInputAsNote">📝 Add as note</button>
+            <button disabled="@(Working || string.IsNullOrWhiteSpace(input))" @onclick="Ask">Ask</button>
+        </div>
+    </div>
+</div>
+
+@code {
+    [Parameter, EditorRequired] public DeepDive D { get; set; } = default!;
+    [Parameter, EditorRequired] public Project P { get; set; } = default!;
+    [Parameter] public bool MainBusy { get; set; }
+    /// Sends a change request through the main chat (Architect) and returns its reply.
+    [Parameter] public Func<string, Task<ChatEntry?>>? Apply { get; set; }
+    [Parameter] public EventCallback<string> OnViewRevision { get; set; }
+    [Parameter] public EventCallback OnDeleted { get; set; }
+
+    string input = "", titleDraft = "";
+    string? draft, draftNote, shown;
+    bool editing, confirmDelete, drafting;
+    DeepDiveEntry? confirmEntry, confirmNote, editNote;
+    int? noteAt;            // a new note is being written at this position
+    string noteDraft = "";
+
+    /// "+ note" between entries, or the note editor when a note is being written there.
+    RenderFragment NoteSlot(int at) => noteAt == at
+        ? NoteEditor()
+        : @<div class="note-slot"><button class="link small" disabled="@Working" title="Add your own note here (Markdown)" @onclick="() => OpenNote(at)">+ note</button></div>;
+
+    RenderFragment NoteEditor() => @<div class="dive-note editing">
+        <textarea rows="4" @bind="noteDraft" @bind:event="oninput" @onkeydown="NoteKey"
+                  placeholder="Your note (Markdown: **bold**, - lists, `code`, | tables |, ```mermaid). Ctrl+Enter saves, Esc cancels."></textarea>
+        <div class="dive-buttons">
+            <span class="muted small">The agent reads notes as settled context for later questions.</span>
+            <span class="spacer"></span>
+            <button class="link" @onclick="CloseNote">Cancel</button>
+            <button disabled="@string.IsNullOrWhiteSpace(noteDraft)" @onclick="SaveNote">Save note</button>
+        </div>
+        @if (!string.IsNullOrWhiteSpace(noteDraft))
+        {
+            <div class="note-preview"><span class="muted small">preview</span><MarkdownView Text="@noteDraft" /></div>
+        }
+    </div>;
+
+    void OpenNote(int at) { editNote = null; noteAt = at; noteDraft = ""; }
+    void StartEditNote(DeepDiveEntry note) { noteAt = null; editNote = note; noteDraft = note.Text; }
+    void CloseNote() { noteAt = null; editNote = null; noteDraft = ""; }
+
+    void SaveNote()
+    {
+        if (editNote != null) Dives.EditNote(editNote, noteDraft);
+        else if (noteAt != null) Dives.AddNote(D, noteDraft, noteAt);
+        CloseNote();
+    }
+
+    void NoteKey(KeyboardEventArgs e)
+    {
+        if (e.Key == "Enter" && e.CtrlKey && !string.IsNullOrWhiteSpace(noteDraft)) SaveNote();
+        else if (e.Key == "Escape") CloseNote();
+    }
+
+    void AddInputAsNote()
+    {
+        Dives.AddNote(D, input);
+        input = "";
+    }
+
+    RenderFragment ConfirmEntryBox(DeepDiveEntry e, string what) => @<div class="warn small dive-confirm">
+        Delete @what? Later questions stay; the agent stops seeing this one. This can't be undone.
+        <button @onclick="() => { Dives.DeleteEntry(D, e); confirmEntry = null; }">Delete</button>
+        <button @onclick="() => confirmEntry = null">Keep</button>
+    </div>;
+    ElementReference messagesEl;
+    (DeepDiveEntry?, bool)? lastTail;
+    string? lastDive;
+
+    bool Working => Dives.IsWorking(D);
+    Revision? Latest => P.Revisions.LastOrDefault();
+
+    protected override void OnInitialized() => Dives.Changed += Refresh;
+    public void Dispose() => Dives.Changed -= Refresh;
+    void Refresh() => _ = InvokeAsync(StateHasChanged);
+
+    protected override void OnParametersSet()
+    {
+        if (lastDive == D.Id) return;
+        lastDive = D.Id;   // another tab: drop this one's half-finished state
+        input = "";
+        draft = draftNote = shown = null;
+        editing = confirmDelete = false;
+        confirmEntry = confirmNote = null;
+        CloseNote();
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        // follow the end of the conversation only; a note inserted or a card deleted in the middle keeps your place
+        var tail = (D.Messages.LastOrDefault(), Working);
+        if (!Equals(tail, lastTail)) { lastTail = tail; await JS.InvokeVoidAsync("blocks.scrollBottom", messagesEl); }
+    }
+
+    async Task OnKey(KeyboardEventArgs e)
+    {
+        if (e.Key == "Enter" && e.CtrlKey) await Ask();
+    }
+
+    async Task Ask()
+    {
+        var q = input.Trim();
+        input = "";
+        await AskText(q);
+    }
+
+    Task AskText(string q) => q.Length == 0 || Working ? Task.CompletedTask : Dives.AskAsync(D, q.Trim());
+
+    void Toggle(string revisionId) => shown = shown == revisionId ? null : revisionId;
+
+    async Task DraftChange()
+    {
+        drafting = true;
+        draftNote = null;
+        var text = await Dives.DraftChangeAsync(D);
+        drafting = false;
+        draft = text ?? "";
+        if (text == null) draftNote = "The discussion doesn't recommend a change; write your own request above.";
+    }
+
+    async Task SendDraft()
+    {
+        var request = draft?.Trim();
+        if (string.IsNullOrEmpty(request) || Apply == null) return;
+        draft = draftNote = null;
+        var reply = await Apply(request);
+        if (reply != null) Dives.RecordApplied(D, request, reply);
+    }
+
+    void StartEdit() { titleDraft = D.Title; editing = true; }
+    void SaveTitle() { Dives.Rename(D, titleDraft); editing = false; }
+    void TitleKey(KeyboardEventArgs e)
+    {
+        if (e.Key == "Enter") SaveTitle();
+        else if (e.Key == "Escape") editing = false;
+    }
+
+    async Task Delete()
+    {
+        Dives.Delete(D);
+        await OnDeleted.InvokeAsync();
+    }
+}

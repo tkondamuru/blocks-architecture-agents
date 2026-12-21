@@ -5,7 +5,11 @@
 <div class="footer-actions">
     <button disabled="@Busy" @onclick="NewProject">+ New</button>
     <button disabled="@Busy" @onclick="LoadSample">Load sample</button>
-    @if (P.Revisions.Count > 0) { <a class="button" href="projects/@P.Id/model.json" download>⤓ JSON</a> }
+    @if (P.Revisions.Count > 0)
+    {
+        <a class="button" href="projects/@P.Id/model.json" download title="The diagram model only">⤓ JSON</a>
+        <a class="button" href="projects/@P.Id/notes.md" download title="Study note: diagram, flows, decisions, Q&A. Opens in Obsidian, GitHub or any Markdown editor">⤓ Markdown</a>
+    }
 </div>
 @foreach (var info in Store.List())
 {

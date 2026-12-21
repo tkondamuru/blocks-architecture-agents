@@ -72,6 +72,14 @@ public class ProjectStore
     public string? ModelJson(string id) =>
         File.Exists(FileOf(id)) ? JsonSerializer.Serialize(Load(id).Model, Pretty) : null;
 
+    /// The project as a study note, or null if there is no such project. Reads the open project when it is the one asked for.
+    public (string FileName, string Text)? Markdown(string id)
+    {
+        if (id != Project.Id && !File.Exists(FileOf(id))) return null;
+        var p = Get(id);
+        return (MarkdownExport.FileName(p), MarkdownExport.Write(p));
+    }
+
     public void Save() => Save(Project);
     public void Save(Project p) => File.WriteAllText(FileOf(p.Id), JsonSerializer.Serialize(p, Pretty));
 
@@ -245,8 +253,8 @@ public class Orchestrator(ProjectStore store, RouterAgent router, ArchitectAgent
             // a flow whose links were removed or now point elsewhere tells an old story: flag it (rebuild or delete in the Flows panel)
             var oldEnds = before.Connections.ToDictionary(c => c.Id!, c => (c.From, c.To));
             var newEnds = applied.Model.Connections.ToDictionary(c => c.Id!, c => (c.From, c.To));
-            foreach (var f in applied.Model.Flows.Where(f => f.Steps.Any(s => !oldEnds.TryGetValue(s.Conn!, out var o)
-                                                                             || !newEnds.TryGetValue(s.Conn!, out var n) || o != n)))
+            foreach (var f in applied.Model.Flows.Where(f => f.Steps.Any(s => s.Conn != null && (!oldEnds.TryGetValue(s.Conn, out var o)
+                                                                             || !newEnds.TryGetValue(s.Conn, out var n) || o != n))))
                 f.Stale = true;
             p.Constraints = constraints;
             rev = store.AddRevision(applied.Model, text, proposal.Patches, proposal.Tradeoffs);
@@ -298,7 +306,10 @@ public class Orchestrator(ProjectStore store, RouterAgent router, ArchitectAgent
     /// direction) or, if there is none, a new link. Saved as a revision, so it shows in history and can be undone.
     async Task FlowAsync(Project p, string text, string? source, ChatEntry reply, CancellationToken ct)
     {
-        var explanation = source ?? LatestExplanation(p) ?? text;
+        // a typed request ("animate how login works") is the subject; the latest chat answer only helps when the request points at it
+        var explanation = source ?? (LatestExplanation(p) is { } latest
+            ? $"{text}\n\n(Latest answer in the chat; use it only if the request above refers to it, e.g. \"this\", \"that answer\":\n{latest})"
+            : text);
         var errors = new List<string>();
         for (var attempt = 0; attempt <= 2; attempt++)   // mini calls are cheap (~$0.001)
         {
@@ -306,8 +317,8 @@ public class Orchestrator(ProjectStore store, RouterAgent router, ArchitectAgent
             var draft = await Timed("Flow", () => flowAgent.DraftAsync(p, explanation, errors, ct));
             var model = p.Model;
             var ids = model.Components.Select(c => c.Id!).ToHashSet();
-            errors = draft.Steps.Where(s => !ids.Contains(s.From) || !ids.Contains(s.To) || s.From == s.To)
-                .Select(s => $"Step {s.From} -> {s.To}: both must be different existing component ids.").ToList();
+            errors = draft.Steps.Where(s => !ids.Contains(s.From) || !ids.Contains(s.To))
+                .Select(s => $"Step {s.From} -> {s.To}: both must be existing component ids.").ToList();
             if (draft.Steps.Count == 0) errors.Add("No steps returned.");
             if (errors.Count > 0) continue;
 
@@ -317,6 +328,7 @@ public class Orchestrator(ProjectStore store, RouterAgent router, ArchitectAgent
             var flow = new Flow { Id = PatchApplier.Kebab(draft.Name), Name = draft.Name };
             foreach (var s in draft.Steps)
             {
+                if (s.From == s.To) { flow.Steps.Add(new FlowStep { Node = s.From, Note = s.Note }); continue; }
                 var reverse = false;
                 var conn = model.Connections.FirstOrDefault(c => c.From == s.From && c.To == s.To)?.Id
                            ?? added.GetValueOrDefault((s.From, s.To));
@@ -360,7 +372,10 @@ public class Orchestrator(ProjectStore store, RouterAgent router, ArchitectAgent
     {
         var r = p.Messages[replyIndex];
         var q = replyIndex > 0 ? p.Messages[replyIndex - 1].Text : "";
-        return $"Question: {q}\nAnswer:\n- {string.Join("\n- ", r.Bullets)}" + (r.Detail != null ? $"\n{r.Detail}" : "");
+        var options = r.Options.Select(o => $"- Option {o.Name}: pros {string.Join("; ", o.Pros)}; cons {string.Join("; ", o.Cons)}");
+        return $"Question: {q}\nAnswer:\n- {string.Join("\n- ", r.Bullets)}" + (r.Detail != null ? $"\n{r.Detail}" : "")
+               + (r.Options.Count > 0 ? "\n" + string.Join("\n", options) : "")
+               + (r.Recommendation != null ? $"\nRecommendation: {r.Recommendation}" : "");
     }
 
     /// (Re)write a project's description from its current diagram; the call is counted in that project's cost.

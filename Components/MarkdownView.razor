@@ -1,0 +1,70 @@
+@* Agent Markdown as HTML (no raw HTML allowed, only http(s)/mailto links); ```mermaid blocks are drawn by MermaidView,
+   which shows the code instead if a diagram doesn't parse. *@
+@using Markdig
+@using Markdig.Syntax
+@using Markdig.Syntax.Inlines
+
+<div class="md">
+    @foreach (var (diagram, text) in segments)
+    {
+        if (diagram) { <MermaidView Text="@text" Class="dive" /> }
+        else { @((MarkupString)ToHtml(text)) }
+    }
+</div>
+
+@code {
+    [Parameter] public string Text { get; set; } = "";
+
+    static readonly MarkdownPipeline Pipeline = new MarkdownPipelineBuilder()
+        .UsePipeTables().UseEmphasisExtras().UseTaskLists().DisableHtml().Build();
+
+    string? parsed;
+    List<(bool Diagram, string Text)> segments = [];
+
+    protected override void OnParametersSet()
+    {
+        if (Text == parsed) return;
+        parsed = Text;
+        segments = Split(MermaidRenderer.TidyAgentMermaid(Text));
+    }
+
+    /// Text and ```mermaid blocks, in order.
+    static List<(bool, string)> Split(string md)
+    {
+        var result = new List<(bool, string)>();
+        var buf = new System.Text.StringBuilder();
+        var inDiagram = false;
+        foreach (var raw in md.Replace("\r\n", "\n").Split('\n'))
+        {
+            var line = raw.TrimEnd();
+            if (!inDiagram && line.TrimStart().StartsWith("```mermaid", StringComparison.OrdinalIgnoreCase))
+            {
+                if (buf.Length > 0) result.Add((false, buf.ToString()));
+                buf.Clear();
+                inDiagram = true;
+            }
+            else if (inDiagram && line.Trim() == "```")
+            {
+                result.Add((true, buf.ToString()));
+                buf.Clear();
+                inDiagram = false;
+            }
+            else buf.AppendLine(raw);
+        }
+        if (buf.Length > 0) result.Add((inDiagram, buf.ToString()));   // an unclosed diagram still gets a try
+        return result;
+    }
+
+    static string ToHtml(string md)
+    {
+        var doc = Markdown.Parse(md, Pipeline);
+        foreach (var link in doc.Descendants<LinkInline>())
+            if (link.Url is { } u && !(u.StartsWith("https://") || u.StartsWith("http://") || u.StartsWith("mailto:") || u.StartsWith('#')))
+                link.Url = "#";
+        using var sw = new StringWriter();
+        var renderer = new Markdig.Renderers.HtmlRenderer(sw);
+        Pipeline.Setup(renderer);
+        renderer.Render(doc);
+        return sw.ToString();
+    }
+}
