@@ -30,7 +30,7 @@
         </div>
     }
     <div class="dive-revs small">
-        <span class="muted">Started at&nbsp;</span>
+        <span class="muted">Started @(P.Variants.Count > 0 ? $"in “{P.VariantName(D.VariantId)}” " : "")at&nbsp;</span>
         @if (D.StartRevisionId != null)
         {
             <button class="link" title="Show this revision's diagram here" @onclick="() => Toggle(D.StartRevisionId)">@D.StartRevisionId @(shown == D.StartRevisionId ? "▾" : "▸")</button>
@@ -38,7 +38,7 @@
         else { <span>no diagram</span> }
         @if (Latest != null && Latest.Id != D.StartRevisionId)
         {
-            <span class="muted">&nbsp;· main diagram now at&nbsp;</span>
+            <span class="muted">&nbsp;· @(P.Variants.Count > 0 ? $"“{P.VariantName(D.VariantId)}”" : "main diagram") now at&nbsp;</span>
             <button class="link" title="Show this revision's diagram here" @onclick="() => Toggle(Latest.Id)">@Latest.Id @(shown == Latest.Id ? "▾" : "▸")</button>
         }
         <span class="muted">&nbsp;· @D.CreatedAt.ToString("MMM d HH:mm")</span>
@@ -186,7 +186,7 @@
         <div class="dive-buttons">
             <button class="link" disabled="@(Working || drafting || MainBusy || D.Messages.Count == 0)"
                     title="Drafts one change request from this discussion; you review it before anything changes"
-                    @onclick="DraftChange">@(drafting ? "⏳ drafting…" : "↪ Apply to main diagram")</button>
+                    @onclick="DraftChange">@(drafting ? "⏳ drafting…" : P.Variants.Count > 0 ? $"↪ Apply to “{P.VariantName(D.VariantId)}”" : "↪ Apply to main diagram")</button>
             <span class="spacer"></span>
             <button class="link" disabled="@(Working || string.IsNullOrWhiteSpace(input))"
                     title="Keep this text as your own note at the end (Markdown; no model call, the agent reads it with later questions)"
@@ -265,7 +265,7 @@
     string? lastDive;
 
     bool Working => Dives.IsWorking(D);
-    Revision? Latest => P.Revisions.LastOrDefault();
+    Revision? Latest => P.HeadOf(D.VariantId);
 
     protected override void OnInitialized() => Dives.Changed += Refresh;
     public void Dispose() => Dives.Changed -= Refresh;

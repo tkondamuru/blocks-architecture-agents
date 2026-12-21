@@ -142,12 +142,13 @@ public class DeepDiveAgent(Llm llm, ILogger<DeepDiveAgent> log)
 
     static string Context(Project p, DeepDive d)
     {
-        var latest = p.Revisions.LastOrDefault();
+        var latest = p.HeadOf(d.VariantId);
+        var tab = p.Variants.Count > 0 ? $"design \"{p.VariantName(d.VariantId)}\", " : "";
         var sb = new StringBuilder();
-        sb.AppendLine($"THE SYSTEM (main diagram, latest revision {latest?.Id ?? "none"}; this deep dive started at {d.StartRevisionId ?? "none"}):");
+        sb.AppendLine($"THE SYSTEM (main diagram, {tab}latest revision {latest?.Id ?? "none"}; this deep dive started at {d.StartRevisionId ?? "none"}):");
         sb.AppendLine(Json.Write(latest?.Model ?? new ArchitectureModel())).AppendLine();
         sb.AppendLine("CONSTRAINTS:");
-        foreach (var c in p.Constraints.Where(c => c.Status == "active")) sb.AppendLine($"- [{c.Kind}] {c.Text}");
+        foreach (var c in p.ConstraintsOf(d.VariantId).Where(c => c.Status == "active")) sb.AppendLine($"- [{c.Kind}] {c.Text}");
         sb.AppendLine().AppendLine("THIS DEEP DIVE BRANCHED FROM:").AppendLine(d.Origin);
         return sb.ToString();
     }
@@ -172,6 +173,7 @@ public class DeepDiveService(ProjectStore store, DeepDiveAgent agent, ILogger<De
             Id = $"d{p.DeepDives.Select(x => int.TryParse(x.Id.TrimStart('d'), out var n) ? n : 0).DefaultIfEmpty().Max() + 1}",
             Title = title.Length > 40 ? title[..40] + "…" : title,
             StartRevisionId = p.CurrentRevisionId,
+            VariantId = p.Variants.Count == 0 ? null : p.ActiveVariantId,
             Origin = Orchestrator.Explanation(p, replyIndex),
         };
         p.DeepDives.Add(d);

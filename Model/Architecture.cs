@@ -174,6 +174,22 @@ public class Revision
     public List<PatchOp> Patches { get; set; } = [];
     public Diff Diff { get; set; } = new();
     public List<string> Tradeoffs { get; set; } = [];
+    public string? Variant { get; set; }               // the diagram tab that made it; null = the original
+}
+
+/// A diagram tab: a fork of the design with its own chat, constraints and head revision.
+/// The open tab's chat/constraints/head live in Project.Messages/Constraints/CurrentRevisionId;
+/// the fields here hold them only while the tab is closed (ProjectStore.SwitchVariant swaps them).
+public class Variant
+{
+    public const string Original = "main";
+    public string Id { get; set; } = "";
+    public string Name { get; set; } = "";
+    public DateTime CreatedAt { get; set; } = DateTime.Now;
+    public string? ForkedFrom { get; set; }            // the revision it started at; null for the original
+    public string? CurrentRevisionId { get; set; }
+    public List<ChatEntry> Messages { get; set; } = [];
+    public List<Constraint> Constraints { get; set; } = [];
 }
 
 public class ChatEntry
@@ -223,6 +239,7 @@ public class DeepDive
     public string Title { get; set; } = "";
     public DateTime CreatedAt { get; set; } = DateTime.Now;
     public string? StartRevisionId { get; set; }      // the main diagram when the dive began
+    public string? VariantId { get; set; }            // the diagram tab it began in; null = the original
     public string Origin { get; set; } = "";          // the question + answer it branched from
     public string? Summary { get; set; }              // one line about the whole system, written with the opening
     public List<DeepDiveEntry> Messages { get; set; } = [];
@@ -280,11 +297,40 @@ public class Project
     public string? Description { get; set; }           // 1-2 sentences, written by the Explainer after the first design; editable
     public List<ApiCall> OtherCalls { get; set; } = []; // model calls not tied to a chat reply (description regenerate)
     public List<DeepDive> DeepDives { get; set; } = [];
+    public List<Variant> Variants { get; set; } = [];  // empty until the first fork: then [original, forks…]
+    public string? ActiveVariantId { get; set; }       // the open diagram tab; null = the original
+    public List<string> TabOrder { get; set; } = [];   // canvas tabs you dragged: "v:{variant id}" / "d:{dive id}"; others follow by creation time
 
     [JsonIgnore] public Revision? Current => Revisions.FirstOrDefault(r => r.Id == CurrentRevisionId);
     [JsonIgnore] public ArchitectureModel Model => Current?.Model ?? new ArchitectureModel();
     [JsonIgnore] public IEnumerable<ApiCall> Calls => Messages.SelectMany(m => m.Calls).Concat(OtherCalls)
-        .Concat(DeepDives.SelectMany(d => d.Messages.SelectMany(m => m.Calls)));
+        .Concat(DeepDives.SelectMany(d => d.Messages.SelectMany(m => m.Calls)))
+        .Concat(Variants.Where(v => !IsActive(v.Id)).SelectMany(v => v.Messages.SelectMany(m => m.Calls)));
+
+    [JsonIgnore] public Variant? ActiveVariant => Variants.FirstOrDefault(v => IsActive(v.Id));
+    public bool IsActive(string? variantId) => (variantId ?? Variant.Original) == (ActiveVariantId ?? Variant.Original);
+    public Variant? VariantOf(string? id) => Variants.FirstOrDefault(v => v.Id == (id ?? Variant.Original));
+    public string VariantName(string? id) => VariantOf(id)?.Name ?? "Original";
+
+    /// The head revision of a tab (the open tab's is CurrentRevisionId).
+    public Revision? HeadOf(string? variantId) =>
+        IsActive(variantId) ? Current : Revisions.FirstOrDefault(r => r.Id == VariantOf(variantId)?.CurrentRevisionId);
+
+    /// Constraints of a tab (the open tab's are Constraints).
+    public List<Constraint> ConstraintsOf(string? variantId) => IsActive(variantId) ? Constraints : VariantOf(variantId)?.Constraints ?? [];
+
+    /// The open tab's history: revisions it made, plus the ones before its fork point. In creation order.
+    [JsonIgnore] public List<Revision> TabRevisions
+    {
+        get
+        {
+            if (Variants.Count == 0) return Revisions;
+            var ancestors = new HashSet<string>();
+            for (var r = Revisions.FirstOrDefault(x => x.Id == ActiveVariant?.ForkedFrom); r != null && ancestors.Add(r.Id);
+                 r = Revisions.FirstOrDefault(x => x.Id == r.ParentId)) { }
+            return Revisions.Where(r => IsActive(r.Variant) || ancestors.Contains(r.Id)).ToList();
+        }
+    }
     [JsonIgnore] public decimal Cost => Calls.Sum(c => c.Cost);
 
     /// Your name, else the diagram name, else the first request, else "New project".

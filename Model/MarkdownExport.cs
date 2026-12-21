@@ -16,6 +16,7 @@ public static class MarkdownExport
         sb.AppendLine("---");
         sb.AppendLine($"title: \"{Yaml(p.Title)}\"");
         if (p.Description != null) sb.AppendLine($"description: \"{Yaml(p.Description)}\"");
+        if (p.ActiveVariant is { } v) sb.AppendLine($"variant: \"{Yaml(v.Name)}\"");
         sb.AppendLine($"revision: {p.CurrentRevisionId ?? "none"}");
         sb.AppendLine($"complexity: {m.Complexity}");
         sb.AppendLine($"created: {p.CreatedAt:yyyy-MM-dd}");
@@ -26,6 +27,9 @@ public static class MarkdownExport
 
         sb.AppendLine($"# {p.Title}").AppendLine();
         if (p.Description != null) sb.AppendLine($"> {p.Description}").AppendLine();
+        if (p.ActiveVariant is { } av)
+            sb.AppendLine($"_Design tab: **{av.Name}**" + (av.ForkedFrom != null ? $", forked from {av.ForkedFrom}" : "")
+                          + (p.Variants.Count > 1 ? $". Other tabs: {string.Join(", ", p.Variants.Where(x => x != av).Select(x => x.Name))}" : "") + "._").AppendLine();
 
         if (m.Components.Count > 0)
         {

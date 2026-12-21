@@ -13,7 +13,7 @@
 <div class="app">
     @* ---------------- Chat ---------------- *@
     <section class="chat">
-        <header>Chat</header>
+        <header>Chat @if (P.ActiveVariant is { } cv) { <span class="variant-name" title="Each diagram tab has its own chat">◫ @cv.Name</span> }</header>
         <div class="messages" @ref="messagesEl">
             @if (P.Messages.Count == 0)
             {
@@ -40,22 +40,43 @@
 
     @* ---------------- Canvas ---------------- *@
     <section class="canvas" style="--zoom:@zoom.ToString(System.Globalization.CultureInfo.InvariantCulture)">
-        @if (P.DeepDives.Count > 0)
+        @if (P.DeepDives.Count > 0 || P.Variants.Count > 0)
         {
-            <nav class="tabs">
-                <button class="@(ActiveDive == null ? "on" : "")" @onclick="() => tab = null">Diagram</button>
-                @foreach (var d in P.DeepDives)
+            <nav class="tabs" title="Drag a tab to reorder">
+                @foreach (var t in Tabs)
                 {
-                    <button class="@(ActiveDive == d ? "on" : "")" title="@d.Title" @onclick="() => tab = d.Id">
-                        🔍 <span class="ellipsis">@d.Title</span>@(Dives.IsWorking(d) ? " ⏳" : "")
-                    </button>
+                    var key = t.Key;
+                    var drag = $"{(dragKey == key ? "dragging" : "")} {(dropKey == key && dragKey != key ? "drop-here" : "")}";
+                    if (t.D is { } d)
+                    {
+                        <button class="@(ActiveDive == d ? "on" : "") @drag" title="@d.Title" draggable="true"
+                                @ondragstart="() => dragKey = key" @ondragenter="() => dropKey = key" @ondragend="EndDrag"
+                                @ondragover:preventDefault @ondrop="() => DropOn(key)" @onclick="() => tab = d.Id">
+                            🔍 <span class="ellipsis">@d.Title</span>@(Dives.IsWorking(d) ? " ⏳" : "")
+                        </button>
+                    }
+                    else if (t.V is { } v)
+                    {
+                        <button class="variant @(ActiveDive == null && P.IsActive(v.Id) ? "on" : "") @drag" disabled="@(busy || playing)" draggable="true"
+                                title="@(v.ForkedFrom != null ? $"{v.Name}: forked at {v.ForkedFrom}" : v.Name)"
+                                @ondragstart="() => dragKey = key" @ondragenter="() => dropKey = key" @ondragend="EndDrag"
+                                @ondragover:preventDefault @ondrop="() => DropOn(key)" @onclick="() => OpenVariant(v.Id)">
+                            ◫ <span class="ellipsis">@v.Name</span>
+                        </button>
+                    }
+                    else
+                    {
+                        <button class="@(ActiveDive == null ? "on" : "") @drag" draggable="true"
+                                @ondragstart="() => dragKey = key" @ondragenter="() => dropKey = key" @ondragend="EndDrag"
+                                @ondragover:preventDefault @ondrop="() => DropOn(key)" @onclick="() => tab = null">Diagram</button>
+                    }
                 }
             </nav>
         }
         @if (ActiveDive is { } dive)
         {
-            <DeepDiveView D="dive" P="P" MainBusy="busy" Apply='t => Send(t, "change")'
-                          OnViewRevision="id => { View(id); tab = null; }" OnDeleted="() => tab = null" />
+            <DeepDiveView D="dive" P="P" MainBusy="busy" Apply='t => { Store.SwitchVariant(dive.VariantId ?? Variant.Original); return Send(t, "change"); }'
+                          OnViewRevision="id => { Store.SwitchVariant(dive.VariantId ?? Variant.Original); View(id); tab = null; }" OnDeleted="() => tab = null" />
         }
         else
         {
@@ -66,10 +87,36 @@
                 <button title="zoom in" @onclick="() => zoom = Ui.ZoomIn(zoom)">+</button>
             </span>
             <strong>@P.Title</strong>
+            @if (P.ActiveVariant is { } av) { <span class="variant-name">◫ @av.Name</span> }
             <span class="muted">@(P.CurrentRevisionId ?? "no revision") · @P.Model.Complexity</span>
             <span class="spacer"></span>
             @if (focus != null || activeLink != null) { <button disabled="@playing" @onclick="ClearHighlight">Clear highlight</button> }
+            @if (P.Variants.Count > 1)
+            {
+                <button class="link" title="Rename this tab" disabled="@busy" @onclick="StartRenameVariant">✎</button>
+                <button class="link" title="Delete this tab" disabled="@(busy || playing)" @onclick="() => { confirmVariantDelete = true; variantForm = null; }">🗑</button>
+            }
+            <button title="Copy this diagram into a new tab with its own chat, to try a different design; this tab stays as it is"
+                    disabled="@(busy || playing || P.Current == null)" @onclick="StartFork">⑂ Fork</button>
         </header>
+        @if (variantForm != null)
+        {
+            <div class="variant-form">
+                <span>@(variantForm == "fork" ? $"New tab from {P.CurrentRevisionId}:" : "Rename tab:")</span>
+                <input @bind="variantName" @bind:event="oninput" @onkeydown="VariantKey" placeholder="e.g. Scaled with Event Hub" />
+                <button @onclick="SaveVariantForm">@(variantForm == "fork" ? "Fork" : "Save")</button>
+                <button class="link" @onclick="() => variantForm = null">Cancel</button>
+                @if (variantForm == "fork") { <span class="muted small">copies the diagram, its flows and constraints; the new tab starts with an empty chat</span> }
+            </div>
+        }
+        @if (confirmVariantDelete && P.ActiveVariant is { } dv)
+        {
+            <div class="warn small variant-form">
+                Delete tab “@dv.Name”? Its chat is removed (its cost stays in the project total); other tabs and deep dives stay. This can't be undone.
+                <button @onclick="DeleteVariant">Delete</button>
+                <button @onclick="() => confirmVariantDelete = false">Keep</button>
+            </div>
+        }
         @if (CanvasText == null)
         {
             <p class="muted placeholder">The diagram appears here. Start in the chat, lock what already exists with 🧱, or try 📁 → Load sample.</p>
@@ -116,10 +163,11 @@
         <ConstraintsPanel P="P" OnChanged="() => focus = null" />
 
         <h4>Revisions</h4>
-        @foreach (var r in Enumerable.Reverse(P.Revisions))
+        @foreach (var r in Enumerable.Reverse(P.TabRevisions))
         {
             <div class="revision @(r.Id == P.CurrentRevisionId ? "current" : "")" @onclick="() => View(r.Id)">
                 <strong>@r.Id</strong> <span class="muted">@r.Trigger</span>
+                @if (r.Id == P.ActiveVariant?.ForkedFrom) { <span class="variant-name small">⑂ forked here</span> }
                 <div class="muted small">+@r.Diff.Added.Count ~@r.Diff.Changed.Count −@r.Diff.Removed.Count</div>
             </div>
         }
@@ -289,9 +337,89 @@
         playStep = null;
     }
 
+    /// One canvas tab: a diagram tab (V; both null = the single "Diagram" before any fork) or a deep dive (D).
+    record TabItem(string Key, Variant? V, DeepDive? D, DateTime At);
+
+    /// Your dragged order first; tabs you never moved follow by creation time.
+    List<TabItem> Tabs
+    {
+        get
+        {
+            var items = new List<TabItem>();
+            if (P.Variants.Count == 0) items.Add(new($"v:{Variant.Original}", null, null, P.CreatedAt));
+            items.AddRange(P.Variants.Select(v => new TabItem($"v:{v.Id}", v, null, v.CreatedAt)));
+            items.AddRange(P.DeepDives.Select(d => new TabItem($"d:{d.Id}", null, d, d.CreatedAt)));
+            return items.OrderBy(t => P.TabOrder.IndexOf(t.Key) is var i and >= 0 ? i : int.MaxValue).ThenBy(t => t.At).ToList();
+        }
+    }
+
+    string? dragKey, dropKey;
+
+    /// Dropped on a tab: the dragged tab takes its place (the others shift).
+    void DropOn(string target)
+    {
+        var keys = Tabs.Select(t => t.Key).ToList();
+        if (dragKey != null && dragKey != target && keys.Remove(dragKey))
+        {
+            keys.Insert(keys.IndexOf(target) + (Tabs.FindIndex(t => t.Key == dragKey) < Tabs.FindIndex(t => t.Key == target) ? 1 : 0), dragKey);
+            Store.SetTabOrder(keys);
+        }
+        EndDrag();
+    }
+
+    void EndDrag() => dragKey = dropKey = null;
+
+    string? variantForm;          // "fork" | "rename" | null
+    string variantName = "";
+    bool confirmVariantDelete;
+
+    void OpenVariant(string id)
+    {
+        if (busy || playing) return;
+        if (!P.IsActive(id)) { Store.SwitchVariant(id); ResetView(); }
+        tab = null;
+    }
+
+    void StartFork()
+    {
+        variantForm = "fork";
+        variantName = "";
+        confirmVariantDelete = false;
+    }
+
+    void StartRenameVariant()
+    {
+        variantForm = "rename";
+        variantName = P.ActiveVariant?.Name ?? "";
+        confirmVariantDelete = false;
+    }
+
+    void SaveVariantForm()
+    {
+        if (busy) return;
+        if (variantForm == "fork") { Store.Fork(variantName); ResetView(); }
+        else if (P.ActiveVariant is { } v) Store.RenameVariant(v.Id, variantName);
+        variantForm = null;
+    }
+
+    void VariantKey(KeyboardEventArgs e)
+    {
+        if (e.Key == "Enter") SaveVariantForm();
+        else if (e.Key == "Escape") variantForm = null;
+    }
+
+    void DeleteVariant()
+    {
+        if (P.ActiveVariant is { } v) Store.DeleteVariant(v.Id);
+        confirmVariantDelete = false;
+        ResetView();
+    }
+
     /// Another project is open (or replaced by a sample/new revision): drop view state that belonged to the old one.
     void ResetView()
     {
+        variantForm = null;
+        confirmVariantDelete = false;
         selected = null;
         input = "";
         openFlow = null;

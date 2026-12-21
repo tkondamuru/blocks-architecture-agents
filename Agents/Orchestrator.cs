@@ -105,12 +105,69 @@ public class ProjectStore
             Diff = PatchApplier.ComputeDiff(Project.Model, model),
             Tradeoffs = tradeoffs ?? [],
         };
+        rev.Variant = Project.Variants.Count == 0 || Project.IsActive(null) ? null : Project.ActiveVariantId;
         Project.Revisions.Add(rev);
         Project.CurrentRevisionId = rev.Id;
         return rev;
     }
 
     public void View(string revisionId) { Project.CurrentRevisionId = revisionId; Save(); }
+
+    /// New diagram tab from the revision on screen: copies the constraints, starts an empty chat, and opens it.
+    public Variant Fork(string name)
+    {
+        var p = Project;
+        if (p.Variants.Count == 0)
+        {
+            p.Variants.Add(new Variant { Id = Variant.Original, Name = "Original", CreatedAt = p.CreatedAt });
+            p.ActiveVariantId = Variant.Original;
+        }
+        var n = p.Variants.Count + 1;
+        while (p.Variants.Any(v => v.Id == $"v{n}")) n++;
+        var fork = new Variant
+        {
+            Id = $"v{n}",
+            Name = string.IsNullOrWhiteSpace(name) ? $"Variant {n}" : name.Trim(),
+            ForkedFrom = p.CurrentRevisionId,
+            CurrentRevisionId = p.CurrentRevisionId,
+            Constraints = Json.Clone(p.Constraints),
+        };
+        p.Variants.Add(fork);
+        SwitchVariant(fork.Id);   // saves
+        return fork;
+    }
+
+    /// Put the open tab's chat/constraints/head away and bring out another tab's.
+    public void SwitchVariant(string id)
+    {
+        var p = Project;
+        if (p.IsActive(id) || p.VariantOf(id) is not { } to || p.ActiveVariant is not { } from) return;
+        (from.Messages, from.Constraints, from.CurrentRevisionId) = (p.Messages, p.Constraints, p.CurrentRevisionId);
+        (p.Messages, p.Constraints, p.CurrentRevisionId) = (to.Messages, to.Constraints, to.CurrentRevisionId);
+        (to.Messages, to.Constraints, to.CurrentRevisionId) = ([], [], null);   // the open tab's live in the project
+        p.ActiveVariantId = to.Id;
+        Save();
+    }
+
+    public void SetTabOrder(List<string> keys) { Project.TabOrder = keys; Save(); }
+
+    public void RenameVariant(string id, string name)
+    {
+        if (string.IsNullOrWhiteSpace(name) || Project.VariantOf(id) is not { } v) return;
+        v.Name = name.Trim();
+        Save();
+    }
+
+    /// Remove a tab (not the last one). Its chat's cost stays in the project total; its revisions stay in the file, unlisted.
+    public void DeleteVariant(string id)
+    {
+        var p = Project;
+        if (p.Variants.Count < 2 || p.VariantOf(id) is not { } v) return;
+        if (p.IsActive(id)) SwitchVariant(p.Variants.First(x => x != v).Id);
+        p.OtherCalls.AddRange(v.Messages.SelectMany(m => m.Calls));
+        p.Variants.Remove(v);
+        Save();
+    }
 
     /// Delete a flow as a new revision (no model call), so the previous revision still has it.
     public void RemoveFlow(string flowId)

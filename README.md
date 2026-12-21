@@ -110,6 +110,9 @@ Sidebar  FLOWS                                          ▼
 ```
 
 - ▶ plays 2.5 s per step; the step list stays open, so you can read it afterwards.
+- On the step's link: sender green, receiver orange, blue dashes running the way the data moves, an orange arrowhead
+  into the receiver and a blue chevron just out of the sender. A reply that walks a link against its drawn arrow gets the
+  same (`wwwroot/js/diagram.js`, `flowArrows`). A step inside one component gets an animated dashed border instead.
 - 🗑 deletes as a new revision ("Removed flow: X"); the previous revision still has it.
 - ⚠ stale: a later change removed a link the flow used or pointed it elsewhere. Rebuild it from a new explanation, or delete it.
 - The Architect never writes flows (any `setFlow` it sends is dropped).
@@ -144,6 +147,26 @@ A dive is a stack of Q&A cards: ask in your own words, and each question comes b
 - The tab keeps where it started (rN) and shows where the design is now, so it reads as "initial design → what it became".
 - ✎ rename, 🗑 delete (with confirmation; it can't be restored). Its cost counts in the project total.
 - In the Markdown export each dive is a section of numbered Q/A pairs (with your own words and any "deeper" text).
+- 📝 **Notes** between questions: your own Markdown (live preview), sent to the agent as settled context; 🗑 deletes one question.
+
+## Design tabs (forks)
+
+To try a bigger design without losing the one you have, click **⑂ Fork** above the canvas.
+
+```
+Revisions are a tree (ParentId):
+
+r1 ─ … ─ r10                 ◫ Original                  (head r10)
+           └─ r11 ─ r12      ◫ Event Hub + Cosmos        (head r12, forked at r10)
+```
+
+- A fork copies the diagram on screen (its flows come with it) and the constraints; it starts with an **empty chat**.
+- **Each tab has its own chat, constraints, head and revision list** (its own revisions plus the ones before "⑂ forked here").
+  The open tab's chat/constraints live in `Project.Messages/Constraints`; closed tabs keep theirs in `Project.Variants`,
+  so the Router, Architect and panels work unchanged. Tabs are locked while an agent is working.
+- **Deep dives are shared** across tabs; each remembers the tab it began in, reads that tab's diagram, and its Apply goes there.
+- ✎ rename, 🗑 delete a tab (with confirmation; its cost stays in the project total). Export writes the open tab.
+- Tabs (diagram tabs and deep dives) sit in the order they were created; **drag a tab** onto another to move it there (saved in `TabOrder`).
 
 ## Markdown export (study notes)
 
