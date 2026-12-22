@@ -146,20 +146,52 @@ public class FlowAgent(Llm llm, ILogger<FlowAgent> log)
     public async Task<FlowDraft> DraftAsync(Project p, string explanation, List<string> errors, CancellationToken ct)
     {
         List<ChatMessage> messages = [new(ChatRole.System, Instructions), new(ChatRole.User, Context.Build(p, null) + "\nEXPLANATION TO TURN INTO A FLOW:\n" + explanation)];
-        if (errors.Count > 0) messages.Add(new(ChatRole.User, "Fix these problems and return the whole flow again:\n- " + string.Join("\n- ", errors)));
+        if (errors.Count > 0) messages.Add(new(ChatRole.User, "Fix these problems and return the whole flow again:\n- " + string.Join("\n- ", errors)
+            + "\nReply with JSON exactly in this shape: " + Shape));
         var response = await llm.For("Flow").GetResponseAsync<FlowDraft>(messages, cancellationToken: ct);
         if (response.TryGetResult(out var r) && r?.Steps.Count > 0) return r;
-        // the mini model sometimes wraps a good answer in a schema shell: {"type":"object","properties":{ name, steps }}
+        // the mini model sometimes nests a good answer: in a schema shell ({"type":"object","properties":{…}}),
+        // under another key ({"flow":{…}}), or as a bare list of steps. Take the first list of {from, to} objects anywhere.
+        if (Salvage(response.Text) is { Steps.Count: > 0 } salvaged) return salvaged;
+        log.LogWarning("Flow agent returned no steps: {Text}", response.Text);
+        return new() { Raw = response.Text };
+    }
+
+    const string Shape = """{"name":"Message path","steps":[{"from":"component-id","to":"component-id","note":"what moves and why","label":null}]}""";
+
+    static FlowDraft? Salvage(string text)
+    {
         try
         {
-            using var doc = System.Text.Json.JsonDocument.Parse(response.Text);
-            if (doc.RootElement.TryGetProperty("properties", out var inner)
-                && System.Text.Json.JsonSerializer.Deserialize<FlowDraft>(inner.GetRawText(), Json.Options) is { Steps.Count: > 0 } unwrapped)
-                return unwrapped;
+            var start = text.IndexOfAny(['{', '[']);
+            if (start < 0) return null;
+            using var doc = System.Text.Json.JsonDocument.Parse(text[start..].TrimEnd('`', ' ', '\n', '\r'));
+            string? name = null;
+            List<FlowDraftStep>? steps = null;
+            void Walk(System.Text.Json.JsonElement e)
+            {
+                if (steps != null) return;
+                if (e.ValueKind == System.Text.Json.JsonValueKind.Array)
+                {
+                    var items = e.EnumerateArray().ToList();
+                    if (items.Count > 0 && items.All(i => i.ValueKind == System.Text.Json.JsonValueKind.Object && Has(i, "from") && Has(i, "to")))
+                    { steps = System.Text.Json.JsonSerializer.Deserialize<List<FlowDraftStep>>(e.GetRawText(), Json.Options); return; }
+                    foreach (var i in items) Walk(i);
+                }
+                else if (e.ValueKind == System.Text.Json.JsonValueKind.Object)
+                    foreach (var prop in e.EnumerateObject())
+                    {
+                        if (name == null && prop.Name.Equals("name", StringComparison.OrdinalIgnoreCase) && prop.Value.ValueKind == System.Text.Json.JsonValueKind.String)
+                            name = prop.Value.GetString();
+                        Walk(prop.Value);
+                    }
+            }
+            static bool Has(System.Text.Json.JsonElement o, string key) =>
+                o.EnumerateObject().Any(p => p.Name.Equals(key, StringComparison.OrdinalIgnoreCase));
+            Walk(doc.RootElement);
+            return steps is { Count: > 0 } ? new FlowDraft { Name = name ?? "Flow", Steps = steps } : null;
         }
-        catch (System.Text.Json.JsonException) { }
-        log.LogWarning("Flow agent returned no steps: {Text}", response.Text);
-        return new();
+        catch (System.Text.Json.JsonException) { return null; }
     }
 }
 

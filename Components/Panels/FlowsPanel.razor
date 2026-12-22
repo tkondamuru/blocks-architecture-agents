@@ -8,9 +8,18 @@
     var open = OpenFlow == f.Id;
     <div class="flow @(open ? "open" : "")">
         <div class="flow-head">
-            <button class="link" title="Show the steps" @onclick="() => OpenFlowChanged.InvokeAsync(open ? null : f.Id)">@(open ? "▾" : "▸") @f.Name</button>
+            @if (renaming == f.Id)
+            {
+                <input class="flow-rename" @bind="nameDraft" @bind:event="oninput" @onkeydown="e => RenameKey(e, f.Id!)" @onblur="() => Rename(f.Id!)"
+                       title="Enter to save, Esc to cancel" />
+            }
+            else
+            {
+                <button class="link" title="Show the steps" @onclick="() => OpenFlowChanged.InvokeAsync(open ? null : f.Id)">@(open ? "▾" : "▸") @f.Name</button>
+            }
             @if (f.Stale) { <span class="warn small" title="A later change removed some of its links. Rebuild it from a new explanation, or delete it.">⚠ stale</span> }
             <span class="spacer"></span>
+            <button class="link" title="Rename (as a new revision)" disabled="@(Busy || Playing)" @onclick="() => StartRename(f)">✎</button>
             <button class="link" title="Play" disabled="@Playing" @onclick="() => OnPlay.InvokeAsync(f)">▶</button>
             <button class="link" title="Delete (as a new revision; earlier revisions keep it)" disabled="@(Busy || Playing)"
                     @onclick="() => confirmDelete = f.Id">🗑</button>
@@ -23,8 +32,52 @@
                 <button @onclick="() => confirmDelete = null">Keep</button>
             </div>
         }
-        @if (open)
+        @if (open && editing == f.Id)
         {
+            <ol class="steps step-edit">
+                @for (var i = 0; i < rows.Count; i++)
+                {
+                    var n = i;
+                    var r = rows[n];
+                    <li>
+                        <select @bind="r.Where" title="Which link the data takes, and which way; or work inside one component">
+                            <optgroup label="Along a link">
+                                @foreach (var c in P.Model.Connections)
+                                {
+                                    var label = string.IsNullOrWhiteSpace(c.Label) ? "" : $" [{c.Label}]";
+                                    <option value="@($"f:{c.Id}")">@Ui.Name(P.Model, c.From!) → @Ui.Name(P.Model, c.To!)@label</option>
+                                    <option value="@($"r:{c.Id}")">@Ui.Name(P.Model, c.To!) → @Ui.Name(P.Model, c.From!)@label (reply)</option>
+                                }
+                            </optgroup>
+                            <optgroup label="Inside one component">
+                                @foreach (var c in P.Model.Components)
+                                {
+                                    <option value="@($"n:{c.Id}")">inside @c.Name</option>
+                                }
+                            </optgroup>
+                        </select>
+                        <textarea rows="2" @bind="r.Note" placeholder="What moves and why"></textarea>
+                        <div class="step-tools">
+                            <button class="link" title="Move up" disabled="@(n == 0)" @onclick="() => Move(n, -1)">↑</button>
+                            <button class="link" title="Move down" disabled="@(n == rows.Count - 1)" @onclick="() => Move(n, 1)">↓</button>
+                            <button class="link" title="Add a step below" @onclick="() => rows.Insert(n + 1, new Row { Where = r.Where })">＋</button>
+                            <button class="link" title="Remove this step" disabled="@(rows.Count == 1)" @onclick="() => rows.RemoveAt(n)">🗑</button>
+                        </div>
+                    </li>
+                }
+            </ol>
+            <div class="step-edit-actions">
+                <button disabled="@(Busy || Playing)" @onclick="() => SaveSteps(f.Id!)">Save steps</button>
+                <button @onclick="() => editing = null">Cancel</button>
+                <span class="muted small">Saved as a new revision.</span>
+            </div>
+        }
+        else if (open)
+        {
+            <div class="step-edit-actions">
+                <button class="link small" title="Fix a step's link, direction or note; reorder, add or remove steps" disabled="@(Busy || Playing)"
+                        @onclick="() => StartEdit(f)">✎ edit steps</button>
+            </div>
             <ol class="steps">
                 @for (var i = 0; i < f.Steps.Count; i++)
                 {
@@ -52,7 +105,57 @@
     [Parameter] public EventCallback<(Flow, int)> OnShowStep { get; set; }
     [Parameter] public EventCallback OnChanged { get; set; }
 
-    string? confirmDelete;
+    string? confirmDelete, renaming;
+    string nameDraft = "";
+
+    void StartRename(Flow f) { renaming = f.Id; nameDraft = f.Name ?? ""; confirmDelete = null; }
+
+    async Task Rename(string flowId)
+    {
+        if (renaming != flowId) return;   // Enter already saved; the blur that follows does nothing
+        renaming = null;
+        var before = P.CurrentRevisionId;
+        Store.RenameFlow(flowId, nameDraft);
+        if (P.CurrentRevisionId != before) await OnChanged.InvokeAsync();
+    }
+
+    async Task RenameKey(KeyboardEventArgs e, string flowId)
+    {
+        if (e.Key == "Enter") await Rename(flowId);
+        else if (e.Key == "Escape") renaming = null;
+    }
+
+    // Step editor: a draft of the open flow's steps; one revision on Save.
+    class Row { public string Where = ""; public string? Note; }
+    string? editing;
+    List<Row> rows = [];
+
+    void StartEdit(Flow f)
+    {
+        editing = f.Id; renaming = null; confirmDelete = null;
+        rows = f.Steps.Select(s => new Row
+        {
+            Where = s.Node != null ? $"n:{s.Node}" : $"{(s.Reverse ? "r" : "f")}:{s.Conn}",
+            Note = s.Note,
+        }).ToList();
+        if (rows.Count == 0 && P.Model.Connections.Count > 0) rows.Add(new Row { Where = $"f:{P.Model.Connections[0].Id}" });
+    }
+
+    void Move(int i, int by) => (rows[i], rows[i + by]) = (rows[i + by], rows[i]);
+
+    async Task SaveSteps(string flowId)
+    {
+        var steps = rows.Select(r =>
+        {
+            var id = r.Where.Length > 2 ? r.Where[2..] : "";
+            return r.Where.StartsWith("n:") ? new FlowStep { Node = id, Note = r.Note }
+                                             : new FlowStep { Conn = id, Reverse = r.Where.StartsWith("r:"), Note = r.Note };
+        }).ToList();
+        editing = null;
+        var before = P.CurrentRevisionId;
+        Store.SaveFlowSteps(flowId, steps);
+        if (P.CurrentRevisionId != before) await OnChanged.InvokeAsync();
+    }
 
     async Task Delete(string flowId)
     {

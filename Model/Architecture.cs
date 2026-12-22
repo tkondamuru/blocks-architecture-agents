@@ -142,6 +142,7 @@ public class FlowDraft
 {
     [Description("Flow name, at most 4 words, e.g. 'Cross-instance message'")] public string Name { get; set; } = "";
     [Description("3-10 steps in order")] public List<FlowDraftStep> Steps { get; set; } = [];
+    [JsonIgnore] public string? Raw { get; set; }     // the model's reply when no steps could be read from it
 }
 
 public class FlowDraftStep

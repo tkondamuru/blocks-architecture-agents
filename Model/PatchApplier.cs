@@ -138,8 +138,8 @@ public static class PatchApplier
                 var f = p.Flow ?? throw new PatchException("flow is required");
                 f.Id = Kebab(f.Id ?? f.Name ?? "flow");
                 f.Name ??= f.Id;
-                m.Flows.RemoveAll(x => x.Id == f.Id);
-                m.Flows.Add(f);
+                var at = m.Flows.FindIndex(x => x.Id == f.Id);   // replacing one keeps its place in the list
+                if (at >= 0) m.Flows[at] = f; else m.Flows.Add(f);
                 break;
             }
             case "removeFlow":

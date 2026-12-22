@@ -114,6 +114,8 @@ Sidebar  FLOWS                                          ▼
   into the receiver and a blue chevron just out of the sender. A reply that walks a link against its drawn arrow gets the
   same (`wwwroot/js/diagram.js`, `flowArrows`). A step inside one component gets an animated dashed border instead.
 - 🗑 deletes as a new revision ("Removed flow: X"); the previous revision still has it.
+- ✎ renames as a new revision ("Renamed flow: X → Y"; Enter saves, Esc cancels). The id and its place in the list stay.
+- **✎ edit steps** (open a flow) fixes what the Flow agent got slightly wrong, with no model call: each step picks a link and direction ("A → B" or "B → A (reply)") or "inside X" for work done in one component, plus its note. ↑ ↓ reorder, ＋ adds a step below, 🗑 removes one. Save makes one revision ("Edited flow steps: X") and clears ⚠ stale.
 - ⚠ stale: a later change removed a link the flow used or pointed it elsewhere. Rebuild it from a new explanation, or delete it.
 - The Architect never writes flows (any `setFlow` it sends is dropped).
 

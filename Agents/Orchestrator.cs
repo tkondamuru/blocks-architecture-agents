@@ -180,6 +180,39 @@ public class ProjectStore
         Save();
     }
 
+    /// Rename a flow as a new revision (no model call): a fork sharing the old revision keeps the old name. The id stays.
+    public void RenameFlow(string flowId, string name)
+    {
+        name = name.Trim();
+        if (name.Length == 0 || Project.Model.Flows.FirstOrDefault(f => f.Id == flowId) is not { } flow || flow.Name == name) return;
+        var renamed = Json.Clone(flow);
+        renamed.Name = name;
+        List<PatchOp> patches = [new() { Op = "setFlow", Flow = renamed }];
+        var applied = PatchApplier.Apply(Project.Model, patches);
+        if (applied.Errors.Count > 0) return;
+        AddRevision(applied.Model, $"Renamed flow: {flow.Name} → {name}", patches);
+        Save();
+    }
+
+    /// Hand-edited steps (where, direction, note, order) as one new revision. Clears ⚠ stale once every step is valid.
+    public void SaveFlowSteps(string flowId, List<FlowStep> steps)
+    {
+        if (Project.Model.Flows.FirstOrDefault(f => f.Id == flowId) is not { } flow) return;
+        var m = Project.Model;
+        steps = steps.Where(s => s.Node != null ? m.Components.Any(c => c.Id == s.Node) : m.Connections.Any(c => c.Id == s.Conn))
+                     .Select(s => new FlowStep { Conn = s.Node == null ? s.Conn : null, Node = s.Node, Reverse = s.Node == null && s.Reverse, Note = s.Note?.Trim() })
+                     .ToList();
+        if (steps.Count == 0 || Json.Write(steps) == Json.Write(flow.Steps)) return;
+        var edited = Json.Clone(flow);
+        edited.Steps = steps;
+        edited.Stale = false;
+        List<PatchOp> patches = [new() { Op = "setFlow", Flow = edited }];
+        var applied = PatchApplier.Apply(Project.Model, patches);
+        if (applied.Errors.Count > 0) return;
+        AddRevision(applied.Model, $"Edited flow steps: {flow.Name}", patches);
+        Save();
+    }
+
     public void AddConstraint(Constraint c)
     {
         c.Id = $"k{Project.Constraints.Select(x => int.TryParse(x.Id.TrimStart('k'), out var n) ? n : 0).DefaultIfEmpty().Max() + 1}";
@@ -368,6 +401,7 @@ public class Orchestrator(ProjectStore store, RouterAgent router, ArchitectAgent
             ? $"{text}\n\n(Latest answer in the chat; use it only if the request above refers to it, e.g. \"this\", \"that answer\":\n{latest})"
             : text);
         var errors = new List<string>();
+        string? lastRaw = null;   // the model's reply when no steps could be read: shown under "detail" if every try fails
         for (var attempt = 0; attempt <= 2; attempt++)   // mini calls are cheap (~$0.001)
         {
             status(attempt == 0 ? "Flow agent is mapping the steps…" : "Flow agent is fixing the steps…");
@@ -376,7 +410,13 @@ public class Orchestrator(ProjectStore store, RouterAgent router, ArchitectAgent
             var ids = model.Components.Select(c => c.Id!).ToHashSet();
             errors = draft.Steps.Where(s => !ids.Contains(s.From) || !ids.Contains(s.To))
                 .Select(s => $"Step {s.From} -> {s.To}: both must be existing component ids.").ToList();
-            if (draft.Steps.Count == 0) errors.Add("No steps returned.");
+            if (draft.Steps.Count == 0)
+            {
+                lastRaw = draft.Raw;
+                errors.Add(draft.Raw is { } raw && raw.Contains("\"properties\"") && raw.Contains("\"description\"")
+                    ? "You sent back the JSON schema itself, not a flow. Fill it in: real component ids and notes for each step."
+                    : "No steps returned.");
+            }
             if (errors.Count > 0) continue;
 
             var patches = new List<PatchOp>();
@@ -413,6 +453,7 @@ public class Orchestrator(ProjectStore store, RouterAgent router, ArchitectAgent
         }
         reply.Text = "I couldn't map that explanation onto the diagram:";
         reply.Errors = errors;
+        if (lastRaw != null) reply.Detail = "What the Flow agent sent back:\n" + (lastRaw.Length > 2000 ? lastRaw[..2000] + "…" : lastRaw);
     }
 
     /// Question, bullets and detail of the most recent Explainer answer.

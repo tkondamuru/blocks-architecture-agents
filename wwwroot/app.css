@@ -229,3 +229,12 @@ table.blocks tr.locked td:first-child { color: #888; }
 .tabs button[draggable="true"] { cursor: grab; }
 .tabs button.dragging { opacity: .4; }
 .tabs button.drop-here { box-shadow: inset 3px 0 0 #1f6feb; }
+.flow-rename { flex: 1; min-width: 0; font: inherit; padding: 1px 4px; }
+
+/* Flow step editor */
+.flow .step-edit li { cursor: default; display: flex; flex-direction: column; gap: 3px; margin-bottom: 6px; background: #f8f9fc; }
+.flow .step-edit li:hover { background: #f8f9fc; }
+.flow .step-edit select, .flow .step-edit textarea { width: 100%; box-sizing: border-box; font: inherit; font-size: 12px; }
+.flow .step-edit textarea { resize: vertical; }
+.step-tools { display: flex; gap: 6px; justify-content: flex-end; }
+.step-edit-actions { display: flex; gap: 6px; align-items: center; margin: 4px 0; }
