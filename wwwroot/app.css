@@ -246,3 +246,14 @@ label.button.disabled { opacity: .5; pointer-events: none; }
 .local-note { margin: 0; padding: 6px 8px; background: #fff8e1; border-radius: 6px; }
 .projects .footer-actions { flex-wrap: wrap; }
 .footer-actions > button, .footer-actions > .button { white-space: nowrap; }
+
+/* Projects drawer: two short toolbars that wrap inside the drawer, never scroll sideways */
+.drawer { overflow-x: hidden; }
+.drawer > * { flex-shrink: 0; }
+.toolbar { display: flex; flex-wrap: wrap; gap: 6px; }
+.toolbar > button, .toolbar > .button { white-space: nowrap; }
+.toolbar-label { font-size: 11px; text-transform: uppercase; color: #888; margin-top: 4px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.local-toggle { display: flex; align-items: center; gap: 6px; font-size: 13px; padding-bottom: 8px; border-bottom: 1px solid #eee; cursor: pointer; }
+.project-meta { font-size: 11px; color: #999; }
+.project-head .muted, .project-head button { white-space: nowrap; }
+.project-head strong { min-width: 0; }

@@ -2,23 +2,30 @@
 @inject ProjectStore Store
 @inject Orchestrator Orchestrator
 
-<div class="footer-actions">
+<div class="toolbar">
     <button disabled="@Busy" @onclick="NewProject">+ New</button>
     <label class="button @(Busy ? "disabled" : "")" title="New project from a Blocks Markdown note (⤓ Markdown) or a JSON file: diagram, flows, constraints and deep dives. No model calls.">
         ⤒ Import
         <InputFile accept=".md,.json" OnChange="Import" disabled="@Busy" style="display:none" />
     </label>
+    <a class="button" href="import-format.md" download title="How to write an importable file: give it to an agent describing another system">⤓ Format</a>
+</div>
+<div class="toolbar-label">Open project: @P.Title</div>
+<div class="toolbar">
     <label class="button @(Busy ? "disabled" : "")" title="Update the open project (open tab) from a newer file: its diagram becomes a new revision, its constraints and description replace these, and its deep-dive notes are added. No model calls.">
         ⤒ Update
         <InputFile accept=".md,.json" OnChange="Update" disabled="@Busy" style="display:none" />
     </label>
-    <a class="button" href="import-format.md" download title="How to write an importable file: give it to an agent describing another system">⤓ Format</a>
     @if (P.Revisions.Count > 0)
     {
         <a class="button" href="projects/@P.Id/model.json" download title="The diagram model only">⤓ JSON</a>
         <a class="button" href="projects/@P.Id/notes.md" download title="Study note: diagram, flows, decisions, Q&A. Opens in Obsidian, GitHub or any Markdown editor">⤓ Markdown</a>
     }
 </div>
+<label class="local-toggle" title="For projects drawn and explained by your own agents: chat, deep-dive questions, flows and ✨ are off; update it with ⤒ Update">
+    <input type="checkbox" checked="@P.LocalOnly" disabled="@Busy" @onchange="ToggleLocal" />
+    🔒 Local only: never send this project to Foundry
+</label>
 @if (importError != null)
 {
     <div class="warn small">Couldn't import: @importError <button class="link" @onclick="() => importError = null">✕</button></div>
@@ -51,13 +58,15 @@
                 <strong>@info.Title</strong>
                 @if (info.LocalOnly) { <span class="muted small" title="Local only: nothing is sent to Foundry">🔒 local</span> }
                 <span class="spacer"></span>
-                <span class="icon" title="@($"id {info.Id}\nupdated {info.Updated:MMM d HH:mm}\n{info.Calls} calls · {info.Tokens:N0} tokens\n{Ui.Usd(info.Cost)} (estimate)\nApp_Data/projects/{info.Id}.json")">ⓘ</span>
                 <button class="link" title="Edit name and description" @onclick="() => StartEdit(info)">✎</button>
                 <button class="link" title="Delete project" disabled="@(Busy && open)" @onclick="() => confirmDelete = info.Id">🗑</button>
                 @if (open) { <span class="muted small">open</span> }
                 else { <button class="link" disabled="@Busy" title="Open this project" @onclick="() => Open(info.Id)">Open ↗</button> }
             </div>
             <div class="muted small">@(info.Description ?? "No description yet: it's written after the first design, or use ✎ → ✨.")</div>
+            <div class="project-meta" title="@($"{info.Tokens:N0} tokens · App_Data/projects/{info.Id}.json")">
+                @info.Updated.ToString("MMM d, HH:mm") · @info.Calls calls · @Ui.Usd(info.Cost)
+            </div>
             @if (confirmDelete == info.Id)
             {
                 <div class="warn small">
@@ -128,6 +137,12 @@
     }
 
     bool editLocal;
+
+    Task ToggleLocal(ChangeEventArgs e)
+    {
+        Store.SetLocalOnly(P.Id, e.Value is true);
+        return OnSwitched.InvokeAsync();   // chat box, badges and agent buttons follow the flag
+    }
 
     void StartEdit(ProjectStore.Info info)
     {
