@@ -87,7 +87,7 @@
                     <div class="qa-foot small">
                         @if (m.Deeper == null)
                         {
-                            <button class="link" disabled="@Working" title="A longer answer to this question only (gpt-5)"
+                            <button class="link" disabled="@(Working || P.LocalOnly)" title="A longer answer to this question only (gpt-5)"
                                     @onclick="() => Dives.DeeperAsync(D, card)">go deeper ▸</button>
                         }
                         <span class="spacer"></span>
@@ -106,7 +106,7 @@
                             <span class="muted small">Next:</span>
                             @foreach (var q in m.Next)
                             {
-                                <button disabled="@Working" @onclick="() => AskText(q)">@q</button>
+                                <button disabled="@(Working || P.LocalOnly)" @onclick="() => AskText(q)">@q</button>
                             }
                         </div>
                     }
@@ -182,16 +182,16 @@
             </div>
         }
         <textarea rows="3" @bind="input" @bind:event="oninput" @onkeydown="OnKey" disabled="@Working"
-                  placeholder="Ask anything about this topic… (Ctrl+Enter to send)"></textarea>
+                  placeholder="@(P.LocalOnly ? "Local only: write a note (📝 Add as note); questions are off" : "Ask anything about this topic… (Ctrl+Enter to send)")"></textarea>
         <div class="dive-buttons">
-            <button class="link" disabled="@(Working || drafting || MainBusy || D.Messages.Count == 0)"
+            <button class="link" disabled="@(Working || drafting || MainBusy || P.LocalOnly || D.Messages.Count == 0)"
                     title="Drafts one change request from this discussion; you review it before anything changes"
                     @onclick="DraftChange">@(drafting ? "⏳ drafting…" : P.Variants.Count > 0 ? $"↪ Apply to “{P.VariantName(D.VariantId)}”" : "↪ Apply to main diagram")</button>
             <span class="spacer"></span>
             <button class="link" disabled="@(Working || string.IsNullOrWhiteSpace(input))"
                     title="Keep this text as your own note at the end (Markdown; no model call, the agent reads it with later questions)"
                     @onclick="AddInputAsNote">📝 Add as note</button>
-            <button disabled="@(Working || string.IsNullOrWhiteSpace(input))" @onclick="Ask">Ask</button>
+            <button disabled="@(Working || P.LocalOnly || string.IsNullOrWhiteSpace(input))" title="@(P.LocalOnly ? "Local-only project: no questions to Foundry. Add notes instead." : null)" @onclick="Ask">Ask</button>
         </div>
     </div>
 </div>
@@ -296,6 +296,7 @@
 
     async Task Ask()
     {
+        if (P.LocalOnly) return;   // Ctrl+Enter too; the input stays so it can be kept as a note
         var q = input.Trim();
         input = "";
         await AskText(q);

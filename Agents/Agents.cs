@@ -12,9 +12,12 @@ using ChatMessage = Microsoft.Extensions.AI.ChatMessage;
 namespace Blocks.Agents;
 
 /// Lazily builds one Foundry chat client per agent role (Foundry:Deployments:{role}),
-/// so the app still runs (sample, canvas) before it is configured.
-public class Llm(IConfiguration config)
+/// so the app still runs (import, canvas) before it is configured.
+public class Llm(IConfiguration config, ProjectStore store)
 {
+    public const string LocalOnlyMessage =
+        "This project is local-only: nothing is sent to Foundry. Update it with 📁 → ⤒ Update, or turn local-only off in 📁 → ✎.";
+
     readonly Dictionary<string, IChatClient> clients = [];
 
     public IChatClient For(string role)
@@ -38,7 +41,7 @@ public class Llm(IConfiguration config)
             : new ChatClient(deployment, new ApiKeyCredential(cfg["ApiKey"]!), options);
 #pragma warning restore OPENAI001
         var price = cfg.GetSection($"Prices:{deployment}").Get<Price>();
-        return new MeteredChatClient(chat.AsIChatClient(), role, deployment, price);
+        return new MeteredChatClient(chat.AsIChatClient(), role, deployment, price, () => store.Project.LocalOnly);
     }
 }
 
@@ -47,10 +50,18 @@ public record Price(decimal Input, decimal CachedInput, decimal Output);
 
 /// Wraps every agent's client: after each call, records tokens, time and estimated cost into Meter.Calls.
 /// The orchestrator points Meter.Calls at the reply being built, so each reply knows what it cost.
-public class MeteredChatClient(IChatClient inner, string role, string deployment, Price? price) : DelegatingChatClient(inner)
+/// Also the one gate every model call passes: a local-only project never reaches Foundry, whatever button started the call.
+public class MeteredChatClient(IChatClient inner, string role, string deployment, Price? price, Func<bool> localOnly) : DelegatingChatClient(inner)
 {
+    public override IAsyncEnumerable<ChatResponseUpdate> GetStreamingResponseAsync(IEnumerable<ChatMessage> messages, ChatOptions? options = null, CancellationToken ct = default)
+    {
+        if (localOnly()) throw new InvalidOperationException(Llm.LocalOnlyMessage);
+        return base.GetStreamingResponseAsync(messages, options, ct);
+    }
+
     public override async Task<ChatResponse> GetResponseAsync(IEnumerable<ChatMessage> messages, ChatOptions? options = null, CancellationToken ct = default)
     {
+        if (localOnly()) throw new InvalidOperationException(Llm.LocalOnlyMessage);
         var sw = System.Diagnostics.Stopwatch.StartNew();
         var response = await base.GetResponseAsync(messages, options, ct);
         var u = response.Usage;

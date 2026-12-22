@@ -253,7 +253,40 @@ API key as an environment variable. Without one, the app uses your Azure login (
 dotnet run --launch-profile http
 ```
 
-Open http://localhost:5029. Use **📁 → Load sample** to try the canvas without calling a model.
+Open http://localhost:5029. Use **📁 → ⤒ Import** with `docs/agent-orchestration-framework.md` to try the canvas without calling a model.
+
+## Import
+
+**📁 → ⤒ Import** makes a new project from a file, with no model calls:
+
+- **A Blocks Markdown note** (⤓ Markdown). Every export ends with a hidden `<!-- blocks:import … -->` block that holds
+  the diagram on screen, flows, active constraints and deep dives, so an export imports back.
+  Obsidian and GitHub don't show the block.
+- **A JSON file:** the same import shape (`title`, `description`, `constraints`, `revisions[{trigger, model}]`, `deepDives`),
+  or a bare model from ⤓ JSON.
+
+**⤓ Format** downloads [`docs/blocks-import-format.md`](docs/blocks-import-format.md): the rules and a worked example.
+Give it to any agent (or person) describing another system, and it can write an importable file. No code is needed, just
+Markdown with one JSON block. [`docs/agent-orchestration-framework.md`](docs/agent-orchestration-framework.md) is a larger example.
+
+Revisions are replayed in order, so a hand-made file can tell how a design grew (r1 core, r2 add-ons, …).
+Each one goes through the Validator, and an invalid file is refused with the reason.
+Deep dives come in as notes and Q&A; ask in them to continue.
+
+**⤒ Update** applies a newer file to the open project (and its open tab):
+- The file's last revision becomes one new revision (none if the diagram is unchanged).
+- Its constraints and description replace the current ones.
+- Deep dives match by title: new notes and answers are added, and your own stay.
+
+This lets an outside agent keep a diagram current while you keep asking it questions.
+
+## Local-only projects
+
+**📁 → ✎ → 🔒 Local only** (or `"localOnly": true` in an import file) means the project never sends anything to Foundry.
+It's for systems drawn and explained by your own agents, where Foundry has no context and would only guess.
+- The chat box, Refine buttons, re-send, build flow, deep-dive questions, Apply and ✨ are off.
+- Manual edits still work: flow steps, renames, constraints and deep-dive notes.
+- The gate sits in `MeteredChatClient`, which every model call passes through, so a missed button still can't reach Foundry.
 
 ## Existing blocks (catalog)
 

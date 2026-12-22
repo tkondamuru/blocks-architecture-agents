@@ -11,7 +11,7 @@ public class ProjectStore
     static readonly JsonSerializerOptions Pretty = new(Json.Options) { WriteIndented = true };
     public Project Project { get; private set; }
 
-    public record Info(string Id, string Title, string? Description, DateTime Updated, int Calls, long Tokens, decimal Cost);
+    public record Info(string Id, string Title, string? Description, DateTime Updated, int Calls, long Tokens, decimal Cost, bool LocalOnly);
 
     public ProjectStore(IWebHostEnvironment env)
     {
@@ -37,7 +37,7 @@ public class ProjectStore
         .Select(f => (file: f, p: Read(f)))
         .Where(x => x.p != null)
         .Select(x => new Info(x.p!.Id, x.p.Title, x.p.Description, File.GetLastWriteTime(x.file),
-                              x.p.Calls.Count(), x.p.Calls.Sum(c => c.InputTokens + c.OutputTokens), x.p.Cost))
+                              x.p.Calls.Count(), x.p.Calls.Sum(c => c.InputTokens + c.OutputTokens), x.p.Cost, x.p.LocalOnly))
         .OrderByDescending(i => i.Updated).ToList();
 
     public void Open(string id) => Project = Load(id);
@@ -67,6 +67,104 @@ public class ProjectStore
         Project = new Project { Id = NewId(DateTime.Now) };
         Save();
         return Project;
+    }
+
+    /// A new project from an import file: each revision is checked like an agent's change, then added in order. Opens it.
+    public Project Import(ProjectImport data)
+    {
+        var constraints = NormalizeConstraints(data.Constraints);
+        var before = new ArchitectureModel();
+        for (var i = 0; i < data.Revisions.Count; i++)
+        {
+            var check = Validator.Validate(before, data.Revisions[i].Model, constraints);
+            if (!check.Ok) throw new FormatException($"Revision {i + 1} ({data.Revisions[i].Trigger}) isn't valid: {string.Join(" ", check.Errors)}");
+            before = data.Revisions[i].Model;
+        }
+
+        var p = new Project
+        {
+            Id = NewId(DateTime.Now),
+            Name = string.IsNullOrWhiteSpace(data.Title) ? null : data.Title.Trim(),
+            Description = string.IsNullOrWhiteSpace(data.Description) ? null : data.Description.Trim(),
+            Constraints = constraints,
+            LocalOnly = data.LocalOnly == true,
+        };
+        Project = p;
+        foreach (var r in data.Revisions) AddRevision(r.Model, r.Trigger, tradeoffs: r.Tradeoffs);
+        var n = 0;
+        foreach (var d in data.DeepDives)
+        {
+            d.Id = $"d{++n}";
+            d.CreatedAt = DateTime.Now;
+            d.StartRevisionId = p.CurrentRevisionId;
+            d.VariantId = null;
+            if (string.IsNullOrWhiteSpace(d.Title)) d.Title = $"Deep dive {n}";
+            foreach (var e in d.Messages) { e.Calls = []; e.RevisionId = null; }
+            p.DeepDives.Add(d);
+        }
+        Save();
+        return p;
+    }
+
+    /// Updates the open project (and its open tab) from a file: the file's last revision becomes one new revision
+    /// (none if the diagram is unchanged), its constraints replace the tab's when it has any, its description replaces ours,
+    /// and deep dives match by title: new notes and Q&A are added, your own entries stay. Returns what changed.
+    public string ImportInto(ProjectImport data)
+    {
+        var p = Project;
+        var last = data.Revisions[^1];
+        var constraints = data.Constraints.Count == 0 ? p.Constraints : NormalizeConstraints(data.Constraints);
+        var check = Validator.Validate(p.Model, last.Model, constraints);
+        if (!check.Ok) throw new FormatException($"The file's diagram ({last.Trigger}) isn't valid here: {string.Join(" ", check.Errors)}");
+
+        var changes = new List<string>();
+        if (p.Current == null || Json.Write(last.Model) != Json.Write(p.Model))
+        {
+            var rev = AddRevision(last.Model, $"Imported: {last.Trigger}", tradeoffs: last.Tradeoffs);
+            changes.Add($"diagram → {rev.Id}");
+        }
+        else changes.Add("diagram unchanged");
+        if (data.Constraints.Count > 0 && Json.Write(constraints) != Json.Write(p.Constraints)) { p.Constraints = constraints; changes.Add($"{constraints.Count} constraints"); }
+        if (!string.IsNullOrWhiteSpace(data.Description) && data.Description.Trim() != p.Description) { p.Description = data.Description.Trim(); changes.Add("description"); }
+        if (p.Name == null && !string.IsNullOrWhiteSpace(data.Title)) p.Name = data.Title.Trim();
+        if (data.LocalOnly == true && !p.LocalOnly) { p.LocalOnly = true; changes.Add("now local-only"); }
+
+        int added = 0, created = 0;
+        foreach (var d in data.DeepDives)
+        {
+            foreach (var e in d.Messages) { e.Calls = []; e.RevisionId = null; }
+            var mine = p.DeepDives.FirstOrDefault(x => x.Title.Equals(d.Title.Trim(), StringComparison.OrdinalIgnoreCase));
+            if (mine != null)
+            {
+                var have = mine.Messages.Select(e => (e.Role, e.Text.Trim())).ToHashSet();
+                foreach (var e in d.Messages.Where(e => !have.Contains((e.Role, e.Text.Trim())))) { mine.Messages.Add(e); added++; }
+                continue;
+            }
+            d.Id = $"d{p.DeepDives.Select(x => int.TryParse(x.Id.TrimStart('d'), out var n) ? n : 0).DefaultIfEmpty().Max() + 1}";
+            d.CreatedAt = DateTime.Now;
+            d.StartRevisionId = p.CurrentRevisionId;
+            d.VariantId = p.Variants.Count == 0 ? null : p.ActiveVariantId;
+            if (string.IsNullOrWhiteSpace(d.Title)) d.Title = $"Deep dive {d.Id}";
+            p.DeepDives.Add(d);
+            created++;
+        }
+        if (created > 0) changes.Add($"{created} new deep dive(s)");
+        if (added > 0) changes.Add($"{added} new note(s)/answer(s) in existing dives");
+        Save();
+        return string.Join(", ", changes);
+    }
+
+    static List<Constraint> NormalizeConstraints(List<Constraint> list) => list.Select((c, i) => new Constraint
+    {
+        Id = string.IsNullOrWhiteSpace(c.Id) ? $"k{i + 1}" : c.Id, Kind = Vocab.ConstraintKinds.Contains(c.Kind) ? c.Kind : "nfr",
+        Text = c.Text, ComponentId = c.ComponentId, MatchTech = c.MatchTech, Status = "active",
+    }).ToList();
+
+    public void SetLocalOnly(string id, bool on)
+    {
+        var p = Get(id);
+        p.LocalOnly = on;
+        Save(p);
     }
 
     public string? ModelJson(string id) =>
@@ -259,6 +357,7 @@ public class Orchestrator(ProjectStore store, RouterAgent router, ArchitectAgent
     {
         status = progress ?? (_ => { });
         var p = store.Project;
+        if (p.LocalOnly) return new ChatEntry { Role = "assistant", Errors = [Llm.LocalOnlyMessage] };   // not even the message is kept
         p.Messages.Add(new ChatEntry { Role = "user", Text = text, About = about });
         var reply = new ChatEntry { Role = "assistant" };
         p.Messages.Add(reply);
@@ -480,6 +579,7 @@ public class Orchestrator(ProjectStore store, RouterAgent router, ArchitectAgent
     public async Task<string?> DescribeAsync(string projectId, CancellationToken ct = default)
     {
         var p = store.Get(projectId);
+        if (p.LocalOnly) throw new InvalidOperationException(Llm.LocalOnlyMessage);   // the gate in Llm only sees the open project
         if (p.Model.Components.Count == 0) return null;
         Meter.Calls = p.OtherCalls;
         try { p.Description = await explainer.DescribeAsync(p, ct); }

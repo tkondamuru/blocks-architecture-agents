@@ -41,6 +41,14 @@ app.MapGet("/projects/{id}/notes.md", (string id, ProjectStore store) =>
         ? Results.File(System.Text.Encoding.UTF8.GetBytes(md.Text), "text/markdown; charset=utf-8", md.FileName)
         : Results.NotFound());
 
+// How to write an importable file: give it to any agent that describes a system for Blocks
+app.MapGet("/import-format.md", () =>
+{
+    using var s = typeof(Program).Assembly.GetManifestResourceStream("blocks-import-format.md")!;
+    using var r = new StreamReader(s);
+    return Results.File(System.Text.Encoding.UTF8.GetBytes(r.ReadToEnd()), "text/markdown; charset=utf-8", "blocks-import-format.md");
+});
+
 app.MapRazorComponents<App>()
     .AddInteractiveServerRenderMode();
 

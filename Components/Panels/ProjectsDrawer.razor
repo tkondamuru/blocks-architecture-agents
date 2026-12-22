@@ -4,13 +4,29 @@
 
 <div class="footer-actions">
     <button disabled="@Busy" @onclick="NewProject">+ New</button>
-    <button disabled="@Busy" @onclick="LoadSample">Load sample</button>
+    <label class="button @(Busy ? "disabled" : "")" title="New project from a Blocks Markdown note (⤓ Markdown) or a JSON file: diagram, flows, constraints and deep dives. No model calls.">
+        ⤒ Import
+        <InputFile accept=".md,.json" OnChange="Import" disabled="@Busy" style="display:none" />
+    </label>
+    <label class="button @(Busy ? "disabled" : "")" title="Update the open project (open tab) from a newer file: its diagram becomes a new revision, its constraints and description replace these, and its deep-dive notes are added. No model calls.">
+        ⤒ Update
+        <InputFile accept=".md,.json" OnChange="Update" disabled="@Busy" style="display:none" />
+    </label>
+    <a class="button" href="import-format.md" download title="How to write an importable file: give it to an agent describing another system">⤓ Format</a>
     @if (P.Revisions.Count > 0)
     {
         <a class="button" href="projects/@P.Id/model.json" download title="The diagram model only">⤓ JSON</a>
         <a class="button" href="projects/@P.Id/notes.md" download title="Study note: diagram, flows, decisions, Q&A. Opens in Obsidian, GitHub or any Markdown editor">⤓ Markdown</a>
     }
 </div>
+@if (importError != null)
+{
+    <div class="warn small">Couldn't import: @importError <button class="link" @onclick="() => importError = null">✕</button></div>
+}
+@if (importInfo != null)
+{
+    <div class="muted small">Updated “@P.Title”: @importInfo <button class="link" @onclick="() => importInfo = null">✕</button></div>
+}
 @foreach (var info in Store.List())
 {
     var open = info.Id == P.Id;
@@ -19,10 +35,13 @@
         {
             <input @bind="editName" placeholder="@info.Title" />
             <textarea @bind="editDesc" rows="3" placeholder="Short description"></textarea>
+            <label class="small" title="For projects drawn and explained by your own agents: chat, deep-dive questions, flows and ✨ are off; update it with ⤒ Update">
+                <input type="checkbox" @bind="editLocal" /> 🔒 Local only: never send anything to Foundry
+            </label>
             <div class="footer-actions">
                 <button @onclick="() => SaveEdit(info.Id)">Save</button>
                 <button @onclick="() => editing = null">Cancel</button>
-                <button disabled="@(Busy || describing)" title="Let the Explainer (mini model) rewrite it from the current diagram, ~$0.001"
+                <button disabled="@(Busy || describing || editLocal)" title="Let the Explainer (mini model) rewrite it from the current diagram, ~$0.001"
                         @onclick="() => Describe(info.Id)">@(describing ? "writing…" : "✨ AI rewrite")</button>
             </div>
         }
@@ -30,6 +49,7 @@
         {
             <div class="project-head">
                 <strong>@info.Title</strong>
+                @if (info.LocalOnly) { <span class="muted small" title="Local only: nothing is sent to Foundry">🔒 local</span> }
                 <span class="spacer"></span>
                 <span class="icon" title="@($"id {info.Id}\nupdated {info.Updated:MMM d HH:mm}\n{info.Calls} calls · {info.Tokens:N0} tokens\n{Ui.Usd(info.Cost)} (estimate)\nApp_Data/projects/{info.Id}.json")">ⓘ</span>
                 <button class="link" title="Edit name and description" @onclick="() => StartEdit(info)">✎</button>
@@ -74,12 +94,40 @@
         await OnClose.InvokeAsync();
     }
 
-    Task LoadSample()
+    string? importError;
+
+    async Task Import(InputFileChangeEventArgs e)
     {
-        Store.AddRevision(Sample.ECommerce(), "Loaded sample");
-        Store.Save();
-        return OnSwitched.InvokeAsync();
+        if (Busy) return;
+        importError = null;
+        try
+        {
+            using var reader = new StreamReader(e.File.OpenReadStream(maxAllowedSize: 5 * 1024 * 1024));
+            var data = ProjectImport.Parse(await reader.ReadToEndAsync());
+            if (string.IsNullOrWhiteSpace(data.Title)) data.Title = Path.GetFileNameWithoutExtension(e.File.Name);
+            Store.Import(data);
+        }
+        catch (Exception ex) when (ex is FormatException or IOException or InvalidOperationException) { importError = ex.Message; return; }
+        await OnSwitched.InvokeAsync();
+        await OnClose.InvokeAsync();
     }
+
+    string? importInfo;
+
+    async Task Update(InputFileChangeEventArgs e)
+    {
+        if (Busy) return;
+        importError = importInfo = null;
+        try
+        {
+            using var reader = new StreamReader(e.File.OpenReadStream(maxAllowedSize: 5 * 1024 * 1024));
+            importInfo = Store.ImportInto(ProjectImport.Parse(await reader.ReadToEndAsync()));
+        }
+        catch (Exception ex) when (ex is FormatException or IOException or InvalidOperationException) { importError = ex.Message; return; }
+        await OnSwitched.InvokeAsync();   // stays open, so you can read what changed
+    }
+
+    bool editLocal;
 
     void StartEdit(ProjectStore.Info info)
     {
@@ -87,12 +135,14 @@
         var p = Store.Get(info.Id);
         editName = p.Name ?? info.Title;
         editDesc = p.Description ?? "";
+        editLocal = p.LocalOnly;
         confirmDelete = null;
     }
 
     Task SaveEdit(string id)
     {
         Store.Rename(id, editName, editDesc);
+        Store.SetLocalOnly(id, editLocal);
         editing = null;
         return OnSwitched.InvokeAsync();   // the title shows in the canvas header and menu
     }

@@ -15,4 +15,12 @@
     <PackageReference Include="Microsoft.Extensions.AI.OpenAI" Version="11.1.0" />
   </ItemGroup>
 
+  <ItemGroup>
+    <!-- served at /import-format.md (📁 → ⤓ Format); embedded so publish and Docker carry it -->
+    <EmbeddedResource Include="docs\blocks-import-format.md" LogicalName="blocks-import-format.md" />
+    <!-- your projects stay where the app reads them (ContentRoot/App_Data); never copied into build or publish output -->
+    <Content Remove="App_Data\**" />
+    <None Remove="App_Data\**" />
+  </ItemGroup>
+
 </Project>

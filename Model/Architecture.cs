@@ -296,6 +296,7 @@ public class Project
     public string? CurrentRevisionId { get; set; }
     public string? Name { get; set; }                  // set by you in the Projects drawer; overrides the diagram name
     public string? Description { get; set; }           // 1-2 sentences, written by the Explainer after the first design; editable
+    public bool LocalOnly { get; set; }                // never send anything to Foundry: the project is drawn and explained elsewhere and kept current by ⤒ Update
     public List<ApiCall> OtherCalls { get; set; } = []; // model calls not tied to a chat reply (description regenerate)
     public List<DeepDive> DeepDives { get; set; } = [];
     public List<Variant> Variants { get; set; } = [];  // empty until the first fork: then [original, forks…]

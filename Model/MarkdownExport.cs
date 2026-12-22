@@ -162,7 +162,8 @@ public static class MarkdownExport
             }
         }
 
-        sb.AppendLine("---").AppendLine($"_Exported from Blocks, project `{p.Id}`._");
+        sb.AppendLine("---").AppendLine($"_Exported from Blocks, project `{p.Id}`. Import this file in Blocks (Projects → ⤒ Import) to get the diagram, flows, constraints and deep dives back._");
+        if (p.Current != null) sb.AppendLine().AppendLine(ProjectImport.Block(p));
         return sb.ToString();
     }
 

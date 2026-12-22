@@ -21,7 +21,7 @@
             }
             @foreach (var m in P.Messages.Where(HasContent))
             {
-                <ChatMessage M="m" P="P" Busy="busy" Playing="playing"
+                <ChatMessage M="m" P="P" Busy="@(busy || P.LocalOnly)" Playing="playing"
                              OnSend="r => Send(r.Text, r.Intent, r.Source)" OnView="View"
                              OnHighlight="ids => focus = ids" OnPlay="PlayFlow" OnDeepDive="StartDive" />
             }
@@ -32,9 +32,17 @@
             {
                 <span class="chip">about @Ui.Name(P.Model, selected) <button class="link" @onclick="() => selected = null">✕</button></span>
             }
-            <textarea @bind="input" @bind:event="oninput" @onkeydown="OnKey" rows="3"
-                      placeholder="Describe, refine or ask… (Ctrl+Enter to send)"></textarea>
-            <button disabled="@busy" @onclick="() => Send(input)">Send</button>
+            @if (P.LocalOnly)
+            {
+                <p class="muted small local-note">🔒 <strong>Local only:</strong> nothing goes to Foundry, so the agents are off here.
+                    Ask your own agent for a newer file and use 📁 → ⤒ Update. You can still edit flows, constraints and deep-dive notes by hand.</p>
+            }
+            else
+            {
+                <textarea @bind="input" @bind:event="oninput" @onkeydown="OnKey" rows="3"
+                          placeholder="Describe, refine or ask… (Ctrl+Enter to send)"></textarea>
+                <button disabled="@busy" @onclick="() => Send(input)">Send</button>
+            }
         </div>
     </section>
 
@@ -88,6 +96,7 @@
             </span>
             <strong>@P.Title</strong>
             @if (P.ActiveVariant is { } av) { <span class="variant-name">◫ @av.Name</span> }
+            @if (P.LocalOnly) { <span class="variant-name" title="Local only: nothing is sent to Foundry. Change it in 📁 → ✎">🔒 local</span> }
             <span class="muted">@(P.CurrentRevisionId ?? "no revision") · @P.Model.Complexity</span>
             <span class="spacer"></span>
             @if (focus != null || activeLink != null) { <button disabled="@playing" @onclick="ClearHighlight">Clear highlight</button> }
@@ -119,7 +128,7 @@
         }
         @if (CanvasText == null)
         {
-            <p class="muted placeholder">The diagram appears here. Start in the chat, lock what already exists with 🧱, or try 📁 → Load sample.</p>
+            <p class="muted placeholder">The diagram appears here. Start in the chat, lock what already exists with 🧱, or 📁 → ⤒ Import a Blocks Markdown file.</p>
         }
         <MermaidView Text="@CanvasText" Class="main" OnNodeClick="OnNodeClick" />
         @if (playNote != null)
@@ -138,7 +147,7 @@
     @* ---------------- Sidebar ---------------- *@
     <aside class="side">
         <div class="menu">
-            <button title="Projects: open, new, sample, export, cost" @onclick='() => Toggle("projects")'>📁 <span class="ellipsis">@P.Title</span> ▾</button>
+            <button title="Projects: open, new, import, export, cost" @onclick='() => Toggle("projects")'>📁 <span class="ellipsis">@P.Title</span> ▾</button>
             <button title="Lock blocks that already exist" @onclick='() => Toggle("blocks")'>🧱 Existing</button>
         </div>
 
@@ -146,13 +155,13 @@
         <div class="actions">
             @foreach (var (label, prompt) in QuickActions)
             {
-                <button disabled="@busy" title="@prompt" @onclick="() => Send(prompt)">@label</button>
+                <button disabled="@(busy || P.LocalOnly)" title="@prompt" @onclick="() => Send(prompt)">@label</button>
             }
         </div>
         <div class="dial">
             @foreach (var level in Vocab.Complexity)
             {
-                <button class="@(P.Model.Complexity == level ? "on" : "")" disabled="@busy" title="@ComplexityPrompt(level)"
+                <button class="@(P.Model.Complexity == level ? "on" : "")" disabled="@(busy || P.LocalOnly)" title="@ComplexityPrompt(level)"
                         @onclick="() => Send(ComplexityPrompt(level))">@level</button>
             }
         </div>

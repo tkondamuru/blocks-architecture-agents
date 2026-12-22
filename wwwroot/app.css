@@ -238,3 +238,11 @@ table.blocks tr.locked td:first-child { color: #888; }
 .flow .step-edit textarea { resize: vertical; }
 .step-tools { display: flex; gap: 6px; justify-content: flex-end; }
 .step-edit-actions { display: flex; gap: 6px; align-items: center; margin: 4px 0; }
+
+/* Import: a file picker that looks like the other buttons */
+label.button { font: inherit; padding: 4px 10px; border: 1px solid #bbb; border-radius: 6px; background: #fff; cursor: pointer; }
+label.button:hover { background: #f0f4ff; }
+label.button.disabled { opacity: .5; pointer-events: none; }
+.local-note { margin: 0; padding: 6px 8px; background: #fff8e1; border-radius: 6px; }
+.projects .footer-actions { flex-wrap: wrap; }
+.footer-actions > button, .footer-actions > .button { white-space: nowrap; }
