@@ -67,7 +67,7 @@
                 }
             </ol>
             <div class="step-edit-actions">
-                <button disabled="@(Busy || Playing)" @onclick="() => SaveSteps(f.Id!)">Save steps</button>
+                <button disabled="@(Busy || Playing)" @onclick="() => SaveSteps(f.Id!)">Save</button>
                 <button @onclick="() => editing = null">Cancel</button>
                 <span class="muted small">Saved as a new revision.</span>
             </div>
