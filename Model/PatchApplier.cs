@@ -82,7 +82,7 @@ public static class PatchApplier
             case "connect":
             {
                 var c = p.Connection ?? throw new PatchException("connection is required");
-                FindComponent(m, c.From); FindComponent(m, c.To);
+                c.From = FindComponent(m, c.From).Id; c.To = FindComponent(m, c.To).Id;
                 c.Kind ??= "sync";
                 c.Id = string.IsNullOrWhiteSpace(c.Id) || m.Connections.Any(x => x.Id == c.Id) ? NextConnId(m) : c.Id;
                 m.Connections.Add(c);
@@ -171,8 +171,11 @@ public static class PatchApplier
             if (f.Steps.RemoveAll(s => s.Conn != null && ids.Contains(s.Conn)) > 0) f.Stale = true;
     }
 
+    // Exact id first, then the kebab form, so "Order API" finds "order-api".
     static Component FindComponent(ArchitectureModel m, string? id) =>
-        m.Components.FirstOrDefault(c => c.Id == id) ?? throw new PatchException($"no component '{id}'");
+        m.Components.FirstOrDefault(c => c.Id == id)
+        ?? (string.IsNullOrWhiteSpace(id) ? null : m.Components.FirstOrDefault(c => c.Id == Kebab(id)))
+        ?? throw new PatchException($"no component '{id}'");
 
     static Connection FindConnection(ArchitectureModel m, string? id) =>
         m.Connections.FirstOrDefault(c => c.Id == id) ?? throw new PatchException($"no connection '{id}'");
