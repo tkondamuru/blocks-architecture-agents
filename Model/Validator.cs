@@ -55,10 +55,13 @@ public static class Validator
                 case "must-not" when !string.IsNullOrWhiteSpace(k.MatchTech):
                     foreach (var c in after.Components.Where(c => Matches(c, k.MatchTech)))
                         errors.Add($"Constraint {k.Id} '{k.Text}': component '{c.Id}' uses '{c.Tech}'.");
+                    foreach (var c in after.Connections.Where(c => Matches(c, k.MatchTech)))
+                        errors.Add($"Constraint {k.Id} '{k.Text}': connection '{c.Id}' uses '{c.Protocol}'.");
                     break;
+                // A technology can be a component (Redis) or a protocol on a connection (REST, gRPC): either satisfies it.
                 case "must-use" when !string.IsNullOrWhiteSpace(k.MatchTech) && after.Components.Count > 0:
-                    if (!after.Components.Any(c => Matches(c, k.MatchTech)))
-                        errors.Add($"Constraint {k.Id} '{k.Text}': no component uses '{k.MatchTech}'.");
+                    if (!after.Components.Any(c => Matches(c, k.MatchTech)) && !after.Connections.Any(c => Matches(c, k.MatchTech)))
+                        errors.Add($"Constraint {k.Id} '{k.Text}': no component or connection uses '{k.MatchTech}'.");
                     break;
             }
         }
@@ -68,4 +71,7 @@ public static class Validator
     static bool Matches(Component c, string? term) =>
         term != null && ((c.Tech ?? "").Contains(term, StringComparison.OrdinalIgnoreCase)
                          || (c.Name ?? "").Contains(term, StringComparison.OrdinalIgnoreCase));
+
+    static bool Matches(Connection c, string? term) =>
+        term != null && (c.Protocol ?? "").Contains(term, StringComparison.OrdinalIgnoreCase);
 }

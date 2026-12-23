@@ -90,7 +90,7 @@ public class Constraint
     public string Kind { get; set; } = "nfr";          // existing | must-use | must-not | nfr
     public string Text { get; set; } = "";
     public string? ComponentId { get; set; }           // existing: the locked component
-    public string? MatchTech { get; set; }             // must-use / must-not: substring of Component.Tech
+    public string? MatchTech { get; set; }             // must-use / must-not: substring of a component's tech or name, or a connection's protocol
     public string Status { get; set; } = "active";     // active | pending (suggested by agent)
 }
 
@@ -126,7 +126,7 @@ public class SuggestedConstraint
     [Description("existing (a system that already exists) | must-use | must-not | nfr")] public string Kind { get; set; } = "nfr";
     [Description("Short, at most 10 words")] public string Text { get; set; } = "";
     [Description("existing: id of the component that represents it")] public string? ComponentId { get; set; }
-    [Description("must-use / must-not: technology substring to match, e.g. Kubernetes")] public string? MatchTech { get; set; }
+    [Description("must-use / must-not: technology substring to match in a component's tech or name or a connection's protocol, e.g. Kubernetes, REST")] public string? MatchTech { get; set; }
 }
 
 public class ExplainerResponse

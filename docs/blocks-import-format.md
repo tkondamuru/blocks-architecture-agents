@@ -106,8 +106,8 @@ A flow is an ordered story over existing connections, played step by step on the
 | kind | Meaning | Extra field | Checked on import |
 |---|---|---|---|
 | `existing` | A system that already exists; it's locked 🔒 | `componentId` (optional) | That component must be in **every** revision (r1 included), with the same `tech` throughout |
-| `must-use` | Mandated technology | `matchTech`: a word found in a component's tech or name | In every revision, at least one component matches |
-| `must-not` | Banned technology | `matchTech` | In every revision, no component matches (in name **or** tech, so pick a distinct word) |
+| `must-use` | Mandated technology | `matchTech`: a word found in a component's tech or name, or a connection's protocol (e.g. REST) | In every revision, at least one component or connection matches |
+| `must-not` | Banned technology | `matchTech` | In every revision, no component (name **or** tech, so pick a distinct word) and no connection protocol matches |
 | `nfr` | A quality: load, latency, cost, security | none | Not checked; shown to the agents |
 
 Ids `k1`, `k2`, … are fine. All imported constraints are active.
